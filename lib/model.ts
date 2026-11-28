@@ -149,6 +149,7 @@ export interface OddsAblationRow {
   loo_auc: number;
   loo_brier: number;
   brier_skill_pct: number;
+  ece_pct: number;
   wf_auc: number;
   wf_brier: number;
 }
@@ -323,6 +324,7 @@ export interface RadarData {
   launch_model: LaunchOddsParams;
   farm_model: FarmModelParams;
   ablation: AblationRow[];
+  odds_ablation: OddsAblationRow[];
   triage: TriageLaneStat[];
   calibration_points: CalibrationPoint[];
   rows: BoardRow[];
@@ -336,14 +338,16 @@ export class SnapshotError extends Error {
   }
 }
 
-export const MODEL_VERSION = 'lad-eb-v4';
+export const MODEL_VERSION = 'lad-eb-v5';
 const DAY_MS = 86_400_000;
 const ANCHOR_TVL = 50_000_000;
 const AGE_CENTER_YR = 2.5;
 const AGE_SCALE_YR = 2.0;
 const GROWTH_MIN_RATIO = 0.5;
 const GROWTH_MAX_RATIO = 2.0;
+const RIDGE_AGE = 6.0;
 const RIDGE_GROWTH = 10.0;
+const SECTOR_SHRINK_M = 10.0;
 const DENSE_MIN_PEERS = 3;
 
 const VERSIONED_RE = /(\s|(?<=[a-z]))(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
@@ -807,7 +811,7 @@ function fitCureSurvival(
   trainIdx: number[],
   asOf: string,
   legacyAgeDays: number,
-  opts: { useCat: boolean; useTvl: boolean; useChains: boolean },
+  opts: { useCat: boolean; useTvl: boolean; useChains: boolean; useGrowth?: boolean },
   warmStart?: { w: number[]; p0: number; lam: number; k: number },
 ): CureFit {
   const secTok = new Map<string, number>();
@@ -853,6 +857,7 @@ function fitCureSurvival(
     }
     if (opts.useTvl) x.push(Math.log(Math.max(1, p.tvl_usd) / ANCHOR_TVL));
     if (opts.useChains) x.push(Math.log(Math.max(1, p.chains.length)));
+    if (opts.useGrowth) x.push(boundedGrowthFeature(p.change_7d));
     return x;
   };
 
@@ -1032,7 +1037,7 @@ function fitLaunchOddsSystem(
   const wfY = wfTeIdx.map((i) => y[i]!);
 
   const evalOddsSpec = (
-    opts: { useCat: boolean; useTvl: boolean; useChains: boolean },
+    opts: { useCat: boolean; useTvl: boolean; useChains: boolean; useGrowth?: boolean },
     runFullLoo: boolean,
   ): { full: CureFit; loo: ReturnType<typeof evalBinaryProbs>; wf: ReturnType<typeof evalBinaryProbs> } => {
     const full = fitCureSurvival(elig, y, allIdx, snapshot.as_of, legacyAgeDays, opts);
@@ -1058,55 +1063,75 @@ function fitLaunchOddsSystem(
     return { full, loo: evalBinaryProbs(y, cvProbs), wf: evalBinaryProbs(wfY, wfProbs) };
   };
 
+  const wfBaseRate = wfTrIdx.reduce((s, i) => s + y[i]!, 0) / Math.max(1, wfTrIdx.length);
+  const oBaseLoo = evalBinaryProbs(y, new Array<number>(n).fill(pGlob));
+  const oBaseWf = evalBinaryProbs(wfY, wfTeIdx.map(() => wfBaseRate));
   const oAge = evalOddsSpec({ useCat: false, useTvl: false, useChains: false }, false);
-  const oCat = evalOddsSpec({ useCat: true, useTvl: false, useChains: false }, false);
   const oFinal = evalOddsSpec({ useCat: true, useTvl: true, useChains: false }, true);
   const oChains = evalOddsSpec({ useCat: true, useTvl: true, useChains: true }, false);
+  const oGrowth = evalOddsSpec({ useCat: true, useTvl: true, useChains: false, useGrowth: true }, false);
+  const gSlope = round2(oGrowth.full.w[3] ?? 0);
 
   const oddsAblation: OddsAblationRow[] = [
     {
-      id: 'age_only',
-      label: 'Day-0 TGE + Weibull survival F(age)',
+      id: 'base_rate',
+      label: 'Global base rate (prior)',
       decision: 'BASELINE',
-      note: 'Captures day-0 TGE mass + age hazard curve',
+      note: 'Constant tokenized rate benchmark; no ranking power',
+      loo_auc: round4(oBaseLoo.auc),
+      loo_brier: round4(oBaseLoo.brier),
+      brier_skill_pct: 0,
+      ece_pct: round2(oBaseLoo.ece),
+      wf_auc: round4(oBaseWf.auc),
+      wf_brier: round4(oBaseWf.brier),
+    },
+    {
+      id: 'age_only',
+      label: '+ Day-0 TGE & Weibull F(age)',
+      decision: 'TESTED',
+      note: 'Captures day-0 TGE mass + age survival hazard curve',
       loo_auc: round4(oAge.loo.auc),
       loo_brier: round4(oAge.loo.brier),
       brier_skill_pct: round2(oAge.loo.skill),
+      ece_pct: round2(oAge.loo.ece),
       wf_auc: round4(oAge.wf.auc),
       wf_brier: round4(oAge.wf.brier),
     },
     {
-      id: 'plus_cat',
-      label: '+ Hierarchical Category EB propensity',
-      decision: 'TESTED',
-      note: 'Improves both blind AUC & Walk-Forward Brier',
-      loo_auc: round4(oCat.loo.auc),
-      loo_brier: round4(oCat.loo.brier),
-      brier_skill_pct: round2(oCat.loo.skill),
-      wf_auc: round4(oCat.wf.auc),
-      wf_brier: round4(oCat.wf.brier),
-    },
-    {
       id: 'final_odds',
-      label: 'Final: TGE-Weibull + Cat EB + log(TVL)',
+      label: 'Final: TGE-Weibull + Cat EB + TVL',
       decision: 'KEPT',
-      note: `Selected: LOO AUC ${round4(oFinal.loo.auc)}, Brier Skill +${round2(oFinal.loo.skill)}%, ECE ${round2(oFinal.loo.ece)}%`,
+      note: `Selected: LOO AUC ${round4(oFinal.loo.auc)}, WF AUC ${round4(oFinal.wf.auc)}, +${round2(oFinal.loo.skill)}% Brier skill`,
       loo_auc: round4(oFinal.loo.auc),
       loo_brier: round4(oFinal.loo.brier),
       brier_skill_pct: round2(oFinal.loo.skill),
+      ece_pct: round2(oFinal.loo.ece),
       wf_auc: round4(oFinal.wf.auc),
       wf_brier: round4(oFinal.wf.brier),
     },
     {
       id: 'plus_chains',
-      label: '+ Multi-chain count ln(chains)',
+      label: '+ Chain count ln(chains)',
       decision: 'PRUNED',
-      note: 'Worsens blind AUC & Brier on both gates; pruned',
+      note: 'Degrades blind AUC, Brier & Walk-Forward Brier',
       loo_auc: round4(oChains.loo.auc),
       loo_brier: round4(oChains.loo.brier),
       brier_skill_pct: round2(oChains.loo.skill),
+      ece_pct: round2(oChains.loo.ece),
       wf_auc: round4(oChains.wf.auc),
       wf_brier: round4(oChains.wf.brier),
+    },
+    {
+      id: 'plus_growth',
+      label: '+ 7d TVL log-return',
+      decision: 'PRUNED',
+      note: `Inverted ${gSlope} slope from 1-wk beta drawdown; kept in Valuation & FARM gate`,
+      loo_auc: round4(oGrowth.loo.auc),
+      loo_brier: round4(oGrowth.loo.brier),
+      brier_skill_pct: round2(oGrowth.loo.skill),
+      ece_pct: round2(oGrowth.loo.ece),
+      wf_auc: round4(oGrowth.wf.auc),
+      wf_brier: round4(oGrowth.wf.brier),
     },
   ];
 
@@ -1608,14 +1633,14 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
 
   const mConst = evaluateCandidate(peerData, wfTrain, wfTest, [], [], null, null, 'lad');
   const mTvlOnly = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl'], [0.01], null, null, 'huber');
-  const mTvlAge = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], null, null, 'lad');
-  const mFinal = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, RIDGE_GROWTH], 8.0, null, 'lad');
-  const mUnshrunkG = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, 0.5], 8.0, null, 'lad');
-  const mPlusCat = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, RIDGE_GROWTH], 8.0, 10.0, 'lad');
-  const mPlusChains = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth', 'x_chains'], [0.01, 4.0, RIDGE_GROWTH, 4.0], 8.0, null, 'lad');
+  const mTvlAge = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, RIDGE_AGE], null, null, 'lad');
+  const mFinal = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, RIDGE_AGE, RIDGE_GROWTH], SECTOR_SHRINK_M, null, 'lad');
+  const mUnshrunkG = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, RIDGE_AGE, 0.5], SECTOR_SHRINK_M, null, 'lad');
+  const mPlusCat = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, RIDGE_AGE, RIDGE_GROWTH], SECTOR_SHRINK_M, 10.0, 'lad');
+  const mPlusChains = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth', 'x_chains'], [0.01, RIDGE_AGE, RIDGE_GROWTH, 4.0], SECTOR_SHRINK_M, null, 'lad');
 
   // Fit final model on all clean calibration peers
-  const finalFit = fitJointEB(peerData, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, RIDGE_GROWTH], 8.0, null, 'lad');
+  const finalFit = fitJointEB(peerData, ['x_tvl', 'x_age', 'x_growth'], [0.01, RIDGE_AGE, RIDGE_GROWTH], SECTOR_SHRINK_M, null, 'lad');
 
   const ablation: AblationRow[] = [
     {
@@ -1646,7 +1671,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       id: 'tvl',
       label: 'Power-law log(TVL) [Huber]',
       decision: 'TESTED',
-      note: 'Sublinear TVL^0.41 improves both LOO & Walk-Forward vs baseline',
+      note: `Sublinear log(TVL) cuts LOO to ${round2(mTvlOnly.loo.medx)}x & WF to ${round2(mTvlOnly.wf.medx)}x vs baseline`,
       loo_rmse: round4(mTvlOnly.loo.rmse),
       loo_medx: round2(mTvlOnly.loo.medx),
       loo_spearman: round4(mTvlOnly.loo.spearman),
@@ -1658,7 +1683,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       id: 'tvl_age',
       label: '+ Bounded Vintage Age tanh((yr-2.5)/2)',
       decision: 'TESTED',
-      note: 'Fixes pre-2021 legacy age; drops LOO MedX to 2.98x & WF RMSE to 2.16',
+      note: `Fixes pre-2021 legacy age; drops LOO MedX to ${round2(mTvlAge.loo.medx)}x & WF RMSE to ${round2(mTvlAge.wf.rmse)}`,
       loo_rmse: round4(mTvlAge.loo.rmse),
       loo_medx: round2(mTvlAge.loo.medx),
       loo_spearman: round4(mTvlAge.loo.spearman),
@@ -1750,7 +1775,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   // Blind Walk-Forward conformal coverage (quantiles fit strictly on wfTrain LOO residuals)
   const wfTrLooRes = wfTrain.map((d, i) => {
     const sub = wfTrain.filter((_, j) => j !== i);
-    const fit = fitJointEB(sub, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, RIDGE_GROWTH], 8.0, null, 'lad');
+    const fit = fitJointEB(sub, ['x_tvl', 'x_age', 'x_growth'], [0.01, RIDGE_AGE, RIDGE_GROWTH], SECTOR_SHRINK_M, null, 'lad');
     return d.y - predictJointEB(fit, d);
   });
   const wfQ20 = quantile(wfTrLooRes, 0.2);
@@ -1779,9 +1804,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     growth_min_ratio: GROWTH_MIN_RATIO,
     growth_max_ratio: GROWTH_MAX_RATIO,
     ridge_tvl: 0.01,
-    ridge_age: 4.0,
+    ridge_age: RIDGE_AGE,
     ridge_growth: RIDGE_GROWTH,
-    sector_shrink_m: 8.0,
+    sector_shrink_m: SECTOR_SHRINK_M,
     q20: round4(q20),
     q50: round4(q50),
     q80: round4(q80),
@@ -2043,6 +2068,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     launch_model: launchSys.params,
     farm_model: FARM_MODEL,
     ablation,
+    odds_ablation: launchSys.params.ablation,
     triage,
     calibration_points: calibrationPoints,
     rows: board,

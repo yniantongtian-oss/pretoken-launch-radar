@@ -157,14 +157,14 @@ const renderTop=()=>h('header','top',h('div','top-in',
   )
 ));
 
-const renderKpis=(cnt)=>{
+const renderRibbon=(cnt)=>{
   const st=D.ablation.find((a)=>a.id==='starter'),cap=S.bankroll>=1000?`$${S.bankroll/1000}K`:`$${S.bankroll}`;
-  const card=(k,v,sm,c,sub)=>h('div','kpi',tx('span','kpi-k',k),h('div','kpi-v',v,tx('small',c,sm)),tx('span','kpi-s',sub));
-  return h('section','kpis',
-    card('Watchlist Floor (758 Audited)',`${D.watchlist_size} / ${D.watchlist_size}`,'Watchlist Covered','ok',`${D.board_size} ranked (+${D.early_size} early) · ${D.live_mcap_size} live, ${D.token_unpriced_size} tokenized`),
-    card(`Double-Gate Blind CV (${M.calibration_n} Peers)`,`${f2(M.loo_medx)}x`,`WF ${f2(M.wf_medx)}x vs ${st?f2(st.wf_medx):'5.29'}x`,'ok',`10F ${f2(M.k10_medx)}x · TVL+Age+7d · ${mr(M.conformal_cov_pct)}%/${mr(M.wf_conformal_cov_pct)}% P20–P80`),
-    card(`Launch Odds (${LM.eligible_n} Peers)`,LM.loo_auc.toFixed(3),`AUC · ECE ${f1(LM.ece_pct)}%`,'ok',`+${f1(LM.brier_skill_pct)}% Brier · Day-0 TGE + Weibull · 0 hardcoded`),
-    card(`Farm Verdicts (${cap} · ${mr(S.poolPct*100)}% Pool)`,`${cnt.FARM} FARM`,`${cnt.WATCH} WATCH · ${cnt.SKIP} SKIP`,'ok','Caveat & <=-10% 7d outflow capped at WATCH')
+  const item=(k,v,sm,c,sub)=>h('div','kpi',tx('span','kpi-k',k),h('div','kpi-v',v,tx('small',c,sm)),tx('span','kpi-s',sub));
+  return h('section','ribbon',
+    item('Watchlist Floor (758 Audited)',`${D.watchlist_size} / ${D.watchlist_size}`,'Covered','ok',`${D.board_size} ranked (+${D.early_size} early) · ${D.live_mcap_size} live, ${D.token_unpriced_size} tokenized`),
+    item(`Double-Gate Blind CV (${M.calibration_n} Peers)`,`${f2(M.loo_medx)}x`,`WF ${f2(M.wf_medx)}x vs ${st?f2(st.wf_medx):'5.29'}x`,'ok',`10F ${f2(M.k10_medx)}x · TVL+Age+7d · ${mr(M.conformal_cov_pct)}%/${mr(M.wf_conformal_cov_pct)}% P20–P80`),
+    item(`Launch Odds (${LM.eligible_n} Peers)`,LM.loo_auc.toFixed(3),`AUC · ECE ${f1(LM.ece_pct)}%`,'ok',`+${f1(LM.brier_skill_pct)}% Brier · Day-0 TGE + Weibull · 0 hardcoded`),
+    item(`Farm Verdicts (${cap} · ${mr(S.poolPct*100)}% Pool)`,`${cnt.FARM} FARM`,`${cnt.WATCH} WATCH · ${cnt.SKIP} SKIP`,'ok','Caveat & <=-10% 7d outflow capped at WATCH')
   );
 };
 
@@ -181,7 +181,6 @@ const renderToolbar=(cnt)=>{
     el('div',{class:'seg',role:'group','aria-label':'Verdict'},seg('verdict','all','All'),seg('verdict','FARM',`FARM ${cnt.FARM}`,'vf'),seg('verdict','WATCH',`WATCH ${cnt.WATCH}`),seg('verdict','SKIP',`SKIP ${cnt.SKIP}`)),
     sel('category','Category',cats.map((c)=>[c,c])),sel('chain','Chain',chains.map((c)=>[c,`${c} (${chMap[c]})`])),
     h('div','right',
-      el('div',{class:'seg',role:'group','aria-label':'Bankroll'},[250,1000,5000].map((b)=>seg('bankroll',b,b>=1000?`$${b/1000}K`:`$${b}`))),
       btn(mod?'Sandbox*':'Sandbox',()=>{S.sandbox=!S.sandbox;sync();},{class:'ibtn'+(mod?' mod':''),'aria-expanded':String(S.sandbox)}),
       btn(S.cmp.length?`Compare (${S.cmp.length})`:'Compare',()=>{if(!S.cmp.length)S.cmp=lastList.slice(0,3).map((x)=>x.r.slug);S.cmpOpen=!S.cmpOpen;sync();},ap(S.cmpOpen,{class:'ibtn'})),
       btn('CSV',exportCsv,{class:'ibtn',title:'Download active filtered rows as CSV'})
@@ -195,8 +194,9 @@ const renderSandbox=(cnt)=>{
   const stTxt=mod?`What-If Active · ${cnt.FARM} FARM (${diff>=0?'+':''}${diff} vs fitted)`:`Fitted Baseline · $0 drift across ${D.board_size}/${D.board_size} rows`;
   const sl=(lbl,note,min,max,step,val,fmt,set)=>h('div','sb-ctl',h('div','sb-lbl',h('span',null,lbl,' ',tx('em',null,note)),tx('b',null,fmt(val))),el('input',{type:'range',min,max,step,value:val,'aria-label':lbl,oninput:(e)=>{set(Number(e.target.value));sync();}}));
   const sc=(v,l)=>btn(l,()=>{S.scenario=v;sync();},ap(S.scenario===v));
+  const bSeg=el('div',{class:'seg',role:'group','aria-label':'Bankroll'},[250,1000,5000].map((b)=>btn(b>=1000?`$${b/1000}K`:`$${b}`,()=>{S.bankroll=b;sync();},ap(S.bankroll===b))));
   return el('section',{class:'sandbox'+(mod?' mod':''),'aria-label':'What-If Model and Farm Sandbox'},
-    h('div','sb-top',h('div','sb-ttl',tx('span',null,'What-If Valuation & Farm Sandbox'),tx('span','sb-st'+(mod?' mod':''),stTxt)),btn('Reset to Fitted ($0 drift)',resetSandbox,{class:'sb-rst'})),
+    h('div','sb-top',h('div','sb-ttl',tx('span',null,'What-If Valuation & Farm Sandbox'),tx('span','sb-st'+(mod?' mod':''),stTxt)),h('div','sb-act',bSeg,btn('Reset to Fitted ($0 drift)',resetSandbox,{class:'sb-rst'}))),
     h('div','sb-grid',
       sl('TVL Slope β_tvl',`(fit ${f2(M.beta_tvl)})`,0,0.8,0.02,S.betaTvl,f2,(v)=>{S.betaTvl=v;}),
       sl('Age Slope β_age',`(fit ${f2(M.beta_age)})`,-1,0.2,0.05,S.betaAge,(v)=>`${v>0?'+':''}${f2(v)}`,(v)=>{S.betaAge=v;}),
@@ -235,14 +235,14 @@ const renderBoard=(list)=>{
       h('td',null,h('div','pcell',h('div','ptop',tx('span','pname',r.name),tg(r.lane==='watchlist'?'twl':'ter',r.lane==='watchlist'?'WL':'EARLY'),r.data_caveat?tg('tcav','CAVEAT'):null),tx('div','psub',`${r.category} · ${f.primary_chain}${r.chains.length>1?` (+${r.chains.length-1})`:''}`))),
       h('td','ra',h('div','stack',tx('span','sm',fUsd(r.tvl_usd)),tx('span','ss '+(r.change_7d==null?'flt':r.change_7d>=0?'pos':'neg'),fPct(r.change_7d)))),
       nr(fAge(r.age_days)),
-      h('td','vcell',h('div','vtop',tx('span','vp50',fUsd(v.activeImplied)),tx('span','vrng',`P20–P80 ${fC(v.impliedLow)}–${fC(v.impliedHigh)}`)),h('div','wh',el('span',{class:'wh-b',style:`left:${f1(p20)}%;width:${f1(mx(4,p80-p20))}%`}),el('span',{class:'wh-d',style:`left:${f1(p50)}%`}))),
+      h('td','vcell',h('div','vtop',tx('span','vp50',fUsd(v.activeImplied)),tx('span','vrng',`${fC(v.impliedLow)}–${fC(v.impliedHigh)}`)),h('div','wh',el('span',{class:'wh-b',style:`left:${f1(p20)}%;width:${f1(mx(4,p80-p20))}%`}),el('span',{class:'wh-d',style:`left:${f1(p50)}%`}))),
       h('td','ocell',tx('div','opct',`${mr(v.odds*100)}%`),h('div','otrk',el('div',{class:'ofil '+(v.odds>=0.55?'':v.odds>=0.35?'mid':'low'),style:`width:${mr(v.odds*100)}%`}))),
       h('td','ra',h('div','stack',tx('span','sm '+(f.net_per_hr>=FM.farm_min_hr?'pos':f.net_per_hr<0?'neg':'flt'),fHr(f.net_per_hr)),tx('span','ss',`BE ${f1(f.breakeven_airdrop_pct)}% · $${mr(f.total_cost_usd)} cost`))),
       h('td','ra',vd(f.verdict))
     );
   });
   return h('div','panel'+(S.sandbox||S.cmpOpen?' compact':''),
-    h('div','twrap',tbl('rad',[th('#'),sortTh('name','Protocol · Category · Exec Chain'),sortTh('tvl','TVL / 7d',true),sortTh('age','Age',true),sortTh('implied','Implied Launch Value & P20–P80'),sortTh('odds','Odds'),sortTh('net_hr','Net $/hr · BE Pool',true),th('Verdict','ra')],rows)),
+    h('div','twrap',tbl('rad',[th('#'),sortTh('name','Protocol · Category · Exec Chain'),sortTh('tvl','TVL / 7d',true),sortTh('age','Age',true),sortTh('implied','Implied Value · P20–P80'),sortTh('odds','Odds'),sortTh('net_hr','Net $/hr · BE Pool',true),th('Verdict','ra')],rows)),
     h('div','tfoot',tx('span',null,`Showing ${list.length}/${D.board_size} · DefiLlama records no token (not proof none exists); peer-calibrated ranges, not launch predictions.`),tx('span',null,'Click any row for waterfall, comps & 6-step plan · Check up to 3 to compare'))
   );
 };
@@ -274,6 +274,11 @@ function openDetail(slug){
   const mod=isMod(),v=activeVal(r),f=farmAt(r,S.bankroll,S.poolPct,v),cImp=recomputeImplied(r,M,LM);
   const bx=(c,k,val,sub,vc='')=>h('div',c,tx('span',null,k),tx('b',vc,val),sub?tx('small',null,sub):null);
   const bSeg=h('div','seg',[250,1000,5000,10000].map((b)=>btn(b>=1000?`$${b/1000}K`:`$${b}`,()=>{S.bankroll=b;sync();openDetail(slug);},ap(S.bankroll===b))));
+  const scale=mx(1,f.gross_drop_usd,f.total_cost_usd),cPct=mn(100,(f.total_cost_usd/scale)*100),nPct=f.net_ev_usd>=0?mx(0,100-cPct):mn(100,(ma(f.net_ev_usd)/scale)*100);
+  const fVis=h('div','fvis',
+    h('div','fvis-hd',tx('span',null,'Drop vs All-In Cost'),tx('span',f.net_ev_usd>=0?'pos':'neg',`Cost $${f2(f.total_cost_usd)} (${mr(cPct)}%) · Net ${f.net_ev_usd>=0?'+$':'-$'}${f1(ma(f.net_ev_usd))}`)),
+    h('div','fvis-bar',el('span',{class:'fvis-c',style:`width:${f1(f.net_ev_usd>=0?cPct:mn(100,(f.gross_drop_usd/scale)*100))}%`}),el('span',{class:f.net_ev_usd>=0?'fvis-n':'fvis-d',style:`width:${f1(nPct)}%`}))
+  );
   const left=h('div','dcard',h('h3',null,'Valuation & Survival Odds Waterfall',tx('span','tabnum',M.version)),
     [wfRow('Peer Anchor ($50M)',1,true,fUsd(r.model.base_usd)),wfRow(`TVL Slope (β=${f2(S.betaTvl)})`,v.tvlMult),wfRow(`Vintage Age (β=${f2(S.betaAge)})`,v.ageMult),wfRow(`7d Growth (β=${S.betaGrowth>=0?'+':''}${f2(S.betaGrowth)})`,v.grwMult),wfRow(`Sector EB (${r.sector.split(' ')[0]})`,v.secMult),wfRow('LAD Median Cal.',v.medCalMult),wfRow('Launch Odds P(TGE)',v.odds,false,`${mr(v.odds*100)}%`)],
     h('div','dsgrid',bx('dstat','Conditional P50',fUsd(v.condP50),`${r.cat_peer_n>=M.dense_min_peers?'Dense':'Sparse'} P20–P80`),bx('dstat','Launch Odds',`${mr(v.odds*100)}%`,`P∞ ${mr(v.pInf*100)}% · F(t) ${mr(v.cdf*100)}%`),bx('dstat','Implied Value',fUsd(v.activeImplied),`${fC(v.impliedLow)}–${fC(v.impliedHigh)}`)),
@@ -281,8 +286,9 @@ function openDetail(slug){
   );
   const right=h('div','dcard',h('h3',null,'Nearest 3 Same-Category Peer Comps',tx('span','tabnum','MCap / TVL')),
     tbl('mini',[th('Peer'),th('TVL','ra'),th('MCap','ra'),th('Mult','ra')],r.comps.map((c)=>h('tr',null,h('td',null,tx('b',null,c.name),' ',tx('span','flt',c.category)),nr(fUsd(c.tvl_usd)),nr(fUsd(c.mcap_usd)),nr(`${f2(c.ratio)}x`)))),
-    el('h3',{style:'margin-top:8px'},`Farm Economics (${f.primary_chain})`,bSeg),
+    el('h3',{style:'margin-top:7px'},`Farm Economics (${f.primary_chain})`,bSeg),
     h('div','egrid',bx('ebox','Gross Drop',`$${f1(f.gross_drop_usd)}`),bx('ebox','All-In Cost',`$${f2(f.total_cost_usd)}`),bx('ebox','Active / Hold',`${f2(f.active_hours)}h / ${f.hold_days}d`),bx('ebox','BE / FARM Pool',`${f1(f.breakeven_airdrop_pct)}% / ${f1(f.farm_bar_airdrop_pct)}%`),bx('ebox','Net EV',`${f.net_ev_usd>=0?'+$':'-$'}${f1(ma(f.net_ev_usd))}`,'',f.net_ev_usd>=0?'pos':'neg'),bx('ebox','Net $/hr',fHr(f.net_per_hr),'',f.net_per_hr>=FM.farm_min_hr?'pos':f.net_per_hr<0?'neg':'')),
+    fVis,
     h('div','esens',tx('span',null,`P20–P80 (${mr(S.poolPct*100)}%): ${fS0(f.p20_net_ev_usd)} (${fHr(f.p20_net_per_hr)}) → ${fS0(f.p80_net_ev_usd)} (${fHr(f.p80_net_per_hr)})`),tx('span',null,`Cost Split: Gas $${f2(f.gas_cost_usd)} (${f.tx_count} tx) · Slip $${f2(f.slippage_cost_usd)} · Opp $${f2(f.opp_cost_usd)}${f.saved_gas_usd>=1?` · Saved $${mr(f.saved_gas_usd)}`:''}`))
   );
   const stepsCard=h('div','dcard',h('h3',null,`Concrete 6-Step Costed Farm Plan (Exec: ${f.primary_chain} · $${f.bankroll_usd})`,tx('span','tabnum',`Comp. TVL ~$${mr(f.est_competing_tvl_usd/1e6)}M · ~${mr(f.est_wallets/1000)}K wallets`)),
@@ -304,7 +310,7 @@ function openPalette(){
   const item=(l,sub,fn)=>el('button',{type:'button',class:'pal-item',onclick:()=>{pal.close();fn();}},tx('span',null,l),tx('span','pal-sub',sub));
   const draw=()=>{
     const q=pq.trim().toLowerCase();listEl.textContent='';
-    [['Toggle What-If Sandbox','Sensitivity sliders',()=>{S.tab='board';S.sandbox=!S.sandbox;sync();}],['Toggle Protocol Compare','Compare up to 3',()=>{S.tab='board';if(!S.cmp.length)S.cmp=lastList.slice(0,3).map((x)=>x.r.slug);S.cmpOpen=!S.cmpOpen;sync();}],['Export Active CSV',`${lastList.length} rows`,exportCsv],[`Switch to ${S.theme==='dark'?'Light':'Dark'} Palette`,'Theme toggle',toggleTheme],['Open Model & 758 Audit','CV & 9/9 self-audit',()=>goTab('model')],['Open Live Peers (128)','Benchmark cohort',()=>goTab('live')]].filter(([l])=>!q||l.toLowerCase().includes(q)).forEach(([l,sub,fn])=>listEl.appendChild(item(l,sub,fn)));
+    [['Toggle What-If Sandbox','Sensitivity sliders & bankroll',()=>{S.tab='board';S.sandbox=!S.sandbox;sync();}],['Toggle Protocol Compare','Compare up to 3',()=>{S.tab='board';if(!S.cmp.length)S.cmp=lastList.slice(0,3).map((x)=>x.r.slug);S.cmpOpen=!S.cmpOpen;sync();}],['Export Active CSV',`${lastList.length} rows`,exportCsv],[`Switch to ${S.theme==='dark'?'Light':'Dark'} Palette`,'Theme toggle',toggleTheme],['Open Model & 758 Audit','CV & 9/9 self-audit',()=>goTab('model')],['Open Live Peers (128)','Benchmark cohort',()=>goTab('live')]].filter(([l])=>!q||l.toLowerCase().includes(q)).forEach(([l,sub,fn])=>listEl.appendChild(item(l,sub,fn)));
     D.rows.filter((r)=>!q||`${r.name} ${r.category} ${r.chains.join(' ')}`.toLowerCase().includes(q)).slice(0,8).forEach((r)=>listEl.appendChild(item(`#${r.rank} ${r.name} · ${r.category}`,`${fUsd(r.implied_value_usd)} · ${r.farm.verdict}`,()=>{S.tab='board';openDetail(r.slug);})));
   };
   const inp=el('input',{class:'pal-in',type:'search',placeholder:'Jump to protocol or action (sandbox, compare, csv, theme)...',oninput:(e)=>{pq=e.target.value;draw();}});
@@ -332,29 +338,29 @@ function svgScatter(){
 }
 
 function svgAge(){
-  const C=palC(),b=LM.age_buckets,W=390,H=146,pL=38,pR=10,pT=20,pB=22,iH=H-pT-pB,step=(W-pL-pR)/mx(1,b.length),o=[`<svg viewBox="0 0 ${W} ${H}">`],pts=[];
+  const C=palC(),b=LM.age_buckets,W=390,H=124,pL=38,pR=10,pT=18,pB=20,iH=H-pT-pB,step=(W-pL-pR)/mx(1,b.length),o=[`<svg viewBox="0 0 ${W} ${H}">`],pts=[];
   [0,0.5,1].forEach((v)=>{const y=f1(H-pB-v*iH);o.push(sLn(pL,y,W-pR,y,C.gr)+sTx(pL-5,Number(y)+3.5,`${mr(v*100)}%`,'end',11,'sans-serif',C.ax));});
   b.forEach((bk,i)=>{
     const cx=pL+step*(i+0.5),bw=mn(30,step*0.54),bh=bk.rate*iH,by=H-pB-bh,cy=H-pB-(bk.fitted_obs_rate??bk.fitted_cdf)*iH;
-    o.push(`<rect x="${f1(cx-bw/2)}" y="${f1(by)}" width="${f1(bw)}" height="${f1(bh)}" rx="2.5" fill="${C.bd}" opacity="0.72"/>`+sTx(f1(cx),f1(mx(pT+3,mn(by,cy)-7)),`${mr(bk.rate*100)}%`,'middle',11,'sans-serif',C.ink,' font-weight="600"')+sTx(f1(cx),H-6,bk.label,'middle',11,'sans-serif',C.ax));
+    o.push(`<rect x="${f1(cx-bw/2)}" y="${f1(by)}" width="${f1(bw)}" height="${f1(bh)}" rx="2.5" fill="${C.bd}" opacity="0.72"/>`+sTx(f1(cx),f1(mx(pT+3,mn(by,cy)-6)),`${mr(bk.rate*100)}%`,'middle',11,'sans-serif',C.ink,' font-weight="600"')+sTx(f1(cx),H-5,bk.label,'middle',11,'sans-serif',C.ax));
     pts.push(`${f1(cx)},${f1(cy)}`);
   });
   o.push(`<polyline fill="none" stroke="${C.ln}" stroke-width="2.2" points="${pts.join(' ')}"/>`);
   pts.forEach((pt)=>{const[x,y]=pt.split(',');o.push(sC(x,y,3.2,C.ln,C.st));});
-  return o.join('')+sTx(pL+2,12,'● Fitted TGE-Weibull   ■ Observed tokenized %','start',11,'sans-serif',C.ln)+'</svg>';
+  return o.join('')+sTx(pL+2,11,'● Fitted TGE-Weibull   ■ Observed tokenized %','start',11,'sans-serif',C.ln)+'</svg>';
 }
 
 function svgReliability(){
-  const C=palC(),bins=LM.calibration_bins||[],W=270,H=146,pL=38,pR=14,pT=20,pB=22,sx=(p)=>pL+(p/100)*(W-pL-pR),sy=(p)=>H-pB-(p/100)*(H-pT-pB),o=[`<svg viewBox="0 0 ${W} ${H}">`];
-  [0,25,50,75,100].forEach((v)=>{const x=f1(sx(v)),y=f1(sy(v));o.push(sLn(x,pT,x,H-pB,C.gr)+sLn(pL,y,W-pR,y,C.gr));if(v%50===0)o.push(sTx(x,H-6,`${v}%`,'middle',11,'sans-serif',C.ax)+sTx(pL-5,Number(y)+3.5,`${v}%`,'end',11,'sans-serif',C.ax));});
+  const C=palC(),bins=LM.calibration_bins||[],W=270,H=124,pL=38,pR=14,pT=18,pB=20,sx=(p)=>pL+(p/100)*(W-pL-pR),sy=(p)=>H-pB-(p/100)*(H-pT-pB),o=[`<svg viewBox="0 0 ${W} ${H}">`];
+  [0,25,50,75,100].forEach((v)=>{const x=f1(sx(v)),y=f1(sy(v));o.push(sLn(x,pT,x,H-pB,C.gr)+sLn(pL,y,W-pR,y,C.gr));if(v%50===0)o.push(sTx(x,H-5,`${v}%`,'middle',11,'sans-serif',C.ax)+sTx(pL-5,Number(y)+3.5,`${v}%`,'end',11,'sans-serif',C.ax));});
   o.push(sLn(f1(sx(0)),f1(sy(0)),f1(sx(100)),f1(sy(100)),C.ax,' stroke-width="1.2" stroke-dasharray="3 3"'));
   if(bins.length)o.push(`<polyline fill="none" stroke="${C.ln}" stroke-width="2.2" points="${bins.map((b)=>`${f1(sx(b.pred_pct))},${f1(sy(b.obs_pct))}`).join(' ')}"/>`);
   bins.forEach((b)=>o.push(sC(f1(sx(b.pred_pct)),f1(sy(b.obs_pct)),3.5,C.ln,C.st,1)));
-  return o.join('')+sTx(pL,12,`5-Quintile Calibration (ECE ${f1(LM.ece_pct)}%)`,'start',11,'sans-serif',C.ink)+'</svg>';
+  return o.join('')+sTx(pL,11,`5-Quintile Calibration (ECE ${f1(LM.ece_pct)}%)`,'start',11,'sans-serif',C.ink)+'</svg>';
 }
 
 function renderModel(){
-  const cats=LM.category_rates.length>6?LM.category_rates.slice(0,3).concat(LM.category_rates.slice(-3).reverse()):LM.category_rates;
+  const oa=D.odds_ablation||LM.ablation||[];
   const lc={pre_watchlist:'#d9b06c',pre_early:'#34d399',traded_mcap:'#60a5fa',token_unpriced:'#94a3b8',excluded_cex:'#e07a7a',excluded_versioned:'#64748b',excluded_derivative:'#d99b66',excluded_parent_above_floor:'#a78bfa',excluded_sibling_tokenized:'#e07a9a'};
   const tTot=D.triage.reduce((s,t)=>s+t.count,0),tTvl=D.triage.reduce((s,t)=>s+t.tvl_usd,0),mc=(t,s,...k)=>h('div','mcard',h('div','mhead',tx('h2',null,t),tx('span','msub',s)),...k);
   return h('div',null,
@@ -364,14 +370,15 @@ function renderModel(){
         el('div',{class:'svgw',html:svgScatter()}),
         tx('div','formula',`ln(Cond) = ${f2(M.intercept)} + ${f2(M.beta_tvl)}·ln(TVL/50M) ${f2(M.beta_age)}·tanh((yr-2.5)/2) + ${f2(M.beta_growth)}·ln(1+7d) + u_sec + ${M.q50.toFixed(3)}`)
       ),
-      mc('2. Double-Gate Blind CV Ablation (LOO, 10F & WF)',`WF >= ${M.wf_split_date} (${M.wf_train_n}→${M.wf_test_n})`,
+      mc('2. Valuation Double-Gate Blind CV Ablation',`WF >= ${M.wf_split_date} (${M.wf_train_n}→${M.wf_test_n})`,
         tbl('abl',[th('Candidate Specification (Keep Only If LOO & WF Improve)'),th('RMSE','ra'),th('LOO','ra'),th('ρ','ra',{style:'text-transform:none'}),th('10F','ra'),th('WF','ra'),th('Gate')],
           D.ablation.map((a)=>h('tr',a.decision==='KEPT'?'kept':null,h('td',null,tx('div',null,a.label),tx('div','anote',a.note)),nr(f2(a.loo_rmse)),nr(`${f2(a.loo_medx)}x`),nr(f2(a.loo_spearman)),nr(`${f2(a.k10_medx)}x`),nr(`${f2(a.wf_medx)}x`),h('td',null,tx('span',`dp dp-${a.decision}`,a.decision)))))
       ),
-      mc('3. Launch Odds: TGE-Weibull Fit & Calibration',`N=${LM.eligible_n} · LOO AUC ${LM.loo_auc.toFixed(3)} · WF ${LM.wf_auc.toFixed(3)} · Brier +${f1(LM.brier_skill_pct)}%`,
+      mc('3. Launch Odds: TGE-Weibull & Blind Ablation',`N=${LM.eligible_n} · AUC ${LM.loo_auc.toFixed(3)} · WF ${LM.wf_auc.toFixed(3)} · Brier +${f1(LM.brier_skill_pct)}%`,
         h('div','dual-svg',el('div',{class:'svgw',html:svgAge()}),el('div',{class:'svgw',html:svgReliability()})),
-        h('div','cbars',cats.map((c)=>{const pct=mr(c.rate*100);return h('div','cbr',tx('span','cbl',`${c.category} (${c.tokenized}/${c.total})`),h('div','cbt',el('div',{class:'cbf '+(pct>=60?'hi':pct<=35?'low':''),style:`width:${pct}%`})),tx('span','num ra',`${pct}%`));})),
-        tx('div','formula',`EM-MLE: tge_p0=${f2(LM.tge_p0)}, lam=${LM.weibull_scale_days}d, k=${f1(LM.weibull_shape_k)} · +Chains pruned on double-gate AUC (${LM.ablation[3]?LM.ablation[3].loo_auc.toFixed(3):'0.770'} vs ${LM.loo_auc.toFixed(3)})`)
+        tbl('abl',[th('Odds Spec (Double-Gate CV)'),th('LOO','ra'),th('WF','ra'),th('Brier','ra'),th('ECE','ra'),th('Gate')],
+          oa.map((a)=>h('tr',a.decision==='KEPT'?'kept':null,tx('td',null,a.label),nr(a.loo_auc.toFixed(3)),nr(a.wf_auc.toFixed(3)),nr(a.loo_brier.toFixed(3)),nr(`${f1(a.ece_pct)}%`),h('td',null,tx('span',`dp dp-${a.decision}`,a.decision))))),
+        tx('div','formula',`EM-MLE: tge_p0=${f2(LM.tge_p0)}, lam=${LM.weibull_scale_days}d, k=${f1(LM.weibull_shape_k)} · +Chains & +7d pruned on blind AUC/Brier`)
       ),
       mc(`4. Complete ${tTot}/${D.total_protocols} Snapshot Triage Ledger`,`${D.triage.length} lanes · 100% TVL: ${fUsd(tTvl,1)}`,
         h('div','tbar',D.triage.map((t)=>el('span',{style:`width:${f2((t.count/tTot)*100)}%;background:${lc[t.lane]||'#888'}`}))),
@@ -408,7 +415,7 @@ function render(){
       return av<bv?-S.dir:av>bv?S.dir:a.r.rank-b.r.rank;
     });
     lastList=list;
-    sh.appendChild(renderKpis(cnt));sh.appendChild(renderToolbar(cnt));
+    sh.appendChild(renderRibbon(cnt));sh.appendChild(renderToolbar(cnt));
     const sb=renderSandbox(cnt);if(sb)sh.appendChild(sb);
     const cm=renderCompare(all);if(cm)sh.appendChild(cm);
     const fb=renderFilterBanner(list);if(fb)sh.appendChild(fb);
