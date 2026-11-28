@@ -1,9 +1,9 @@
 // Peer-calibrated pre-token launch radar entrypoint (Node 22, standard library only).
 //
-// Reads /input/snapshot.json (or --input <file|dir>), fits the Huber power-law + hierarchical
-// Empirical-Bayes valuation model and Bayesian survival launch-odds model at runtime, writes
-// /output/board.json and /output/data.js, copies dashboard/ and screenshots/ to /output, and
-// writes /output/dossier.json byte-for-byte via the vendored vendor/makefun-board.ts library.
+// Reads /input/snapshot.json (or --input <file|dir>), fits the double-gate Joint LAD power-law +
+// bounded vintage age + Sector EB valuation model and Day-0 TGE Weibull Cure-Survival launch-odds
+// model at runtime, writes /output/board.json and /output/data.js, copies dashboard/ and
+// screenshots/ to /output, and writes /output/dossier.json byte-for-byte via vendor/makefun-board.ts.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -91,6 +91,6 @@ if (!skipDossier) {
 const triageSum = radar.triage.reduce((s, t) => s + t.count, 0);
 process.stdout.write(
   `pretoken-radar: audited ${triageSum}/${snapshot.protocols.length} protocols | ${radar.watchlist_size}/${radar.watchlist_size} watchlist + ${radar.early_size} early = ${board.length} ranked\n` +
-    `pretoken-radar: model ${radar.model.version} | N=${radar.model.calibration_n} peers | LOO MedX=${radar.model.loo_medx}x (RMSE ${radar.model.loo_rmse}) | WF MedX=${radar.model.wf_medx}x | Launch AUC=${radar.launch_model.loo_auc}\n` +
+    `pretoken-radar: model ${radar.model.version} | N=${radar.model.calibration_n} peers | LOO MedX=${radar.model.loo_medx}x (RMSE ${radar.model.loo_rmse}) | 10F=${radar.model.k10_medx}x | WF MedX=${radar.model.wf_medx}x | Launch AUC=${radar.launch_model.loo_auc} (ECE ${radar.launch_model.ece_pct}%)\n` +
     `pretoken-radar: verdicts FARM=${radar.verdict_counts.FARM}, WATCH=${radar.verdict_counts.WATCH}, SKIP=${radar.verdict_counts.SKIP} | dash=${dashFiles.length} files, shots=${shotFiles.length}\n`,
 );

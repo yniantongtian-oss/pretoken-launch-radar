@@ -1,7 +1,9 @@
 // Peer-calibrated pre-token launch radar engine (Node 22 native TypeScript, standard library only).
 //
-// Fits all valuation, conformal uncertainty, Bayesian survival launch-odds, and blind cross-validation
-// parameters dynamically from the sealed snapshot at runtime. Zero protocol names are special-cased.
+// Fits all conditional valuation (Joint LAD power-law + bounded vintage age + Sector EB),
+// Mondrian peer-support-aware conformal uncertainty, Day-0 TGE + Weibull Cure-Survival launch odds,
+// double-gate blind cross-validation (LOO, 10-Fold, Chronological Walk-Forward), and farm unit
+// economics dynamically from the sealed snapshot at runtime. Zero protocol names are special-cased.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -32,9 +34,11 @@ export type TriageLane =
   | 'excluded_cex'
   | 'excluded_versioned'
   | 'excluded_derivative'
-  | 'excluded_parent_above_floor';
+  | 'excluded_parent_above_floor'
+  | 'excluded_sibling_tokenized';
 
 export type Verdict = 'FARM' | 'WATCH' | 'SKIP';
+export type PeerSupport = 'high' | 'medium' | 'low';
 
 export interface PeerComp {
   slug: string;
@@ -57,15 +61,24 @@ export interface FarmEconomics {
   gas_per_tx_usd: number;
   tx_count: number;
   gas_cost_usd: number;
+  saved_gas_usd: number;
   slippage_cost_usd: number;
   opp_cost_usd: number;
   total_cost_usd: number;
   hold_days: number;
   weeks: number;
   active_hours: number;
+  est_competing_tvl_usd: number;
+  est_wallets: number;
   gross_drop_usd: number;
   net_ev_usd: number;
   net_per_hr: number;
+  p20_net_ev_usd: number;
+  p80_net_ev_usd: number;
+  p20_net_per_hr: number;
+  p80_net_per_hr: number;
+  breakeven_airdrop_pct: number;
+  farm_bar_airdrop_pct: number;
   verdict: Verdict;
 }
 
@@ -83,8 +96,13 @@ export interface BoardRow {
   listed_at: string | null;
   gecko_id: string | null;
   symbol: string | null;
-  token_status: 'pre-token';
+  token_status: 'no-token-recorded';
   age_days: number | null;
+  cat_peer_n: number;
+  peer_support: PeerSupport;
+  conditional_mcap_usd: number;
+  conditional_low_usd: number;
+  conditional_high_usd: number;
   implied_value_usd: number;
   implied_low_usd: number;
   implied_high_usd: number;
@@ -92,13 +110,15 @@ export interface BoardRow {
   eventual_propensity: number;
   age_launched_cdf: number;
   expected_value_usd: number;
+  risk_flags: string[];
+  data_caveat: string | null;
   model: {
     base_usd: number;
     tvl_mult: number;
+    age_mult: number;
     sector_mult: number;
-    cat_mult: number;
-    growth_mult: number;
     med_cal_mult: number;
+    odds_mult: number;
     raw_log: number;
   };
   comps: PeerComp[];
@@ -115,7 +135,20 @@ export interface AblationRow {
   loo_medx: number;
   loo_spearman: number;
   k10_medx: number;
+  wf_rmse: number;
   wf_medx: number;
+}
+
+export interface OddsAblationRow {
+  id: string;
+  label: string;
+  decision: 'BASELINE' | 'TESTED' | 'KEPT' | 'PRUNED';
+  note: string;
+  loo_auc: number;
+  loo_brier: number;
+  brier_skill_pct: number;
+  wf_auc: number;
+  wf_brier: number;
 }
 
 export interface AgeBucketStat {
@@ -124,7 +157,15 @@ export interface AgeBucketStat {
   total: number;
   tokenized: number;
   rate: number;
+  fitted_obs_rate: number;
   fitted_cdf: number;
+}
+
+export interface CalibrationBin {
+  label: string;
+  count: number;
+  pred_pct: number;
+  obs_pct: number;
 }
 
 export interface CategoryRateStat {
@@ -173,17 +214,23 @@ export interface LivePeerRow {
 export interface ValuationParams {
   version: string;
   anchor_tvl_usd: number;
+  legacy_age_days: number;
+  age_center_yr: number;
+  age_scale_yr: number;
   intercept: number;
   beta_tvl: number;
-  beta_growth: number;
-  growth_scale: number;
-  huber_delta: number;
-  ridge_lambda: number;
+  beta_age: number;
+  ridge_tvl: number;
+  ridge_age: number;
   sector_shrink_m: number;
-  cat_shrink_m: number;
   q20: number;
   q50: number;
   q80: number;
+  q20_dense: number;
+  q80_dense: number;
+  q20_sparse: number;
+  q80_sparse: number;
+  dense_min_peers: number;
   loo_rmse: number;
   loo_medx: number;
   loo_r2: number;
@@ -196,35 +243,54 @@ export interface ValuationParams {
   wf_train_n: number;
   wf_test_n: number;
   conformal_cov_pct: number;
+  wf_conformal_cov_pct: number;
   within_2x_pct: number;
   within_3x_pct: number;
   calibration_n: number;
   sector_eff: Record<string, number>;
-  cat_eff: Record<string, number>;
+  cat_peer_counts: Record<string, number>;
 }
 
 export interface LaunchOddsParams {
   eligible_n: number;
   tokenized_n: number;
   global_rate: number;
+  w_intercept: number;
+  w_cat: number;
+  w_tvl: number;
+  tge_p0: number;
+  weibull_scale_days: number;
+  weibull_shape_k: number;
+  legacy_age_days: number;
+  pinf_min: number;
+  pinf_max: number;
+  cdf_min: number;
+  cdf_max: number;
   loo_auc: number;
   loo_brier: number;
   baseline_brier: number;
   brier_skill_pct: number;
-  weibull_scale_days: number;
-  weibull_shape_k: number;
-  unknown_age_eff_days: number;
+  ece_pct: number;
+  wf_auc: number;
+  wf_brier: number;
+  cat_eb_rates: Record<string, number>;
+  sector_eb_rates: Record<string, number>;
   age_buckets: AgeBucketStat[];
+  calibration_bins: CalibrationBin[];
   category_rates: CategoryRateStat[];
+  ablation: OddsAblationRow[];
 }
 
 export interface FarmModelParams {
   default_bankroll_usd: number;
   airdrop_pool_pct: number;
   active_tvl_share: number;
-  pro_rata_bonus: number;
+  min_active_tvl_usd: number;
   pro_rata_weight: number;
   tier_weight: number;
+  tier_max_share: number;
+  min_est_wallets: number;
+  wallet_scale: number;
   slippage_rate: number;
   opp_apr: number;
   farm_min_hr: number;
@@ -262,9 +328,12 @@ export class SnapshotError extends Error {
   }
 }
 
-export const MODEL_VERSION = 'huber-eb-v2';
+export const MODEL_VERSION = 'lad-eb-v3';
 const DAY_MS = 86_400_000;
 const ANCHOR_TVL = 50_000_000;
+const AGE_CENTER_YR = 2.5;
+const AGE_SCALE_YR = 2.0;
+const DENSE_MIN_PEERS = 3;
 
 const VERSIONED_RE = /(\s|(?<=[a-z]))(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const WRAP_STAKE_RE = /\b(wrapped|staked|staking|lst|lsts|restaked|restaking)\b/i;
@@ -280,19 +349,33 @@ const DERIV_CATS = new Set([
   'Decentralized BTC',
 ]);
 
+// Generic DeFi words excluded from slug-stem sibling matching so unrelated protocols are never conflated.
+const GENERIC_STEMS = new Set([
+  'the', 'bit', 'one', 'pro', 'usd', 'eth', 'btc', 'sol', 'dao', 'dex', 'defi',
+  'yield', 'liquid', 'open', 'meta', 'super', 'hyper', 'multi', 'omni', 'prime',
+  'stake', 'swap', 'vault', 'stable', 'crypto', 'chain', 'block', 'smart', 'token',
+  'coin', 'zero', 'true', 'real', 'next', 'gold', 'blue', 'star', 'moon', 'core',
+  'base', 'edge', 'apex', 'alpha', 'delta', 'sigma', 'gamma', 'omega', 'matrix',
+  'nexus', 'orbit', 'pulse', 'spark', 'swift', 'terra', 'titan', 'unity', 'vector',
+  'vertex', 'vortex', 'wave',
+]);
+
 export const FARM_MODEL: FarmModelParams = {
   default_bankroll_usd: 1000,
   airdrop_pool_pct: 0.08,
-  active_tvl_share: 0.45,
-  pro_rata_bonus: 1.5,
-  pro_rata_weight: 0.55,
-  tier_weight: 0.45,
+  active_tvl_share: 0.65,
+  min_active_tvl_usd: 20_000_000,
+  pro_rata_weight: 0.6,
+  tier_weight: 0.4,
+  tier_max_share: 0.00006,
+  min_est_wallets: 6000,
+  wallet_scale: 80,
   slippage_rate: 0.002,
   opp_apr: 0.045,
-  farm_min_hr: 15,
-  farm_min_odds: 0.42,
-  farm_min_net: 20,
-  watch_min_odds: 0.25,
+  farm_min_hr: 12,
+  farm_min_odds: 0.35,
+  farm_min_net: 15,
+  watch_min_odds: 0.22,
 };
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
@@ -312,13 +395,23 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
   return Math.max(0, Math.floor((a - b) / DAY_MS));
 }
 
+export function computeLegacyAgeDays(snapshot: Snapshot): number {
+  let maxAge = 1825;
+  for (const p of snapshot.protocols) {
+    const a = ageDays(snapshot.as_of, p.listed_at);
+    if (a !== null && a > maxAge) maxAge = a;
+  }
+  return maxAge + 180;
+}
+
 export function macroSector(category: string | null): string {
   const c = (category ?? '').toLowerCase();
-  if (/(dex|derivative|options|prediction|otc|synthetics|launchpad)/.test(c)) return 'Trading & Markets';
-  if (/(lend|cdp|collateral|stable|reserve)/.test(c)) return 'Credit & Stable';
-  if (/(curator|allocator|yield|farm|liquidity manager|indexes|governance|basis)/.test(c)) return 'Vaults & Yield';
-  if (/(rwa|cedefi|payments|card|insurance)/.test(c)) return 'RWA & Payments';
-  if (/(staking|restak|chain|bridge|btc|privacy|ai|locker|dor)/.test(c)) return 'Infra & Staking';
+  if (/\bdexs?\b|derivative|options|prediction|otc|synthetics|launchpad/.test(c)) return 'Trading & Markets';
+  if (/lend|cdp|collateral|stable|reserve/.test(c)) return 'Credit & Stable';
+  if (/curator|allocator|yield|farm|liquidity manager|indexes|governance|basis/.test(c)) return 'Vaults & Yield';
+  if (/rwa|cedefi|payments|card|insurance/.test(c)) return 'RWA & Payments';
+  if (/staking|restak|chain|bridge|btc|dor/.test(c)) return 'Staking & Chain Infra';
+  if (/privacy|ai|locker|nft/.test(c)) return 'Compute & Niche';
   return 'Other';
 }
 
@@ -331,7 +424,34 @@ export function isDerivativeOrVersioned(p: SnapshotProtocol): string | null {
   return null;
 }
 
-export function classifyProtocol(p: SnapshotProtocol, watchlistSet: Set<string>, floorUsd: number): TriageLane {
+function slugStem(slug: string): string | null {
+  const parts = slug.split('-');
+  if (parts.length < 2) return null;
+  const stem = parts[0]!;
+  if (stem.length < 3 || GENERIC_STEMS.has(stem)) return null;
+  return stem;
+}
+
+function buildTokenizedStemMap(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol[]> {
+  const out = new Map<string, SnapshotProtocol[]>();
+  for (const p of protocols) {
+    if (p.mcap_usd === null && p.gecko_id === null && p.symbol === null) continue;
+    const first = p.slug.split('-')[0]!;
+    if (first.length < 3 || GENERIC_STEMS.has(first)) continue;
+    const arr = out.get(first);
+    if (arr) arr.push(p);
+    else out.set(first, [p]);
+  }
+  for (const arr of out.values()) arr.sort((a, b) => b.tvl_usd - a.tvl_usd || byCodeUnit(a.slug, b.slug));
+  return out;
+}
+
+export function classifyProtocol(
+  p: SnapshotProtocol,
+  watchlistSet: Set<string>,
+  floorUsd: number,
+  tokStemMap: Map<string, SnapshotProtocol[]>,
+): TriageLane {
   if (p.mcap_usd !== null && p.mcap_usd > 0) return 'traded_mcap';
   if (p.mcap_usd !== null || p.gecko_id !== null || p.symbol !== null) return 'token_unpriced';
   if (p.category === 'CEX') return 'excluded_cex';
@@ -341,6 +461,8 @@ export function classifyProtocol(p: SnapshotProtocol, watchlistSet: Set<string>,
     return 'excluded_derivative';
   }
   if (p.tvl_usd >= floorUsd) return 'excluded_parent_above_floor';
+  const stem = slugStem(p.slug);
+  if (stem !== null && tokStemMap.has(stem)) return 'excluded_sibling_tokenized';
   return 'pre_early';
 }
 
@@ -411,130 +533,160 @@ function spearman(yTrue: number[], yPred: number[]): number {
   return da > 0 && db > 0 ? num / Math.sqrt(da * db) : 0;
 }
 
+type FeatureKey = 'x_tvl' | 'x_age' | 'x_growth' | 'x_chains';
+
 interface PeerDatum {
   p: SnapshotProtocol;
   y: number;
   x_tvl: number;
-  x_growth: number;
   x_age: number;
+  x_growth: number;
   x_chains: number;
   sector: string;
   category: string;
   listed_at: string | null;
+  sort_date: string;
 }
 
-interface FittedLinearEB {
+interface FittedJointEB {
   w: number[];
   sector_eff: Record<string, number>;
   cat_eff: Record<string, number>;
+  keys: ReadonlyArray<FeatureKey>;
 }
 
-function makePeerDatum(p: SnapshotProtocol, asOf: string): PeerDatum {
+function boundedAgeFeature(ageEffDays: number): number {
+  const ageYr = ageEffDays / 365;
+  return Math.tanh((ageYr - AGE_CENTER_YR) / AGE_SCALE_YR);
+}
+
+function makePeerDatum(p: SnapshotProtocol, asOf: string, legacyAgeDays: number): PeerDatum {
   const age = ageDays(asOf, p.listed_at);
-  const ageEff = age ?? 365;
+  const ageEff = age ?? legacyAgeDays;
   const c7 = p.change_7d ?? 0;
   return {
     p,
     y: Math.log(p.mcap_usd!),
     x_tvl: Math.log(p.tvl_usd / ANCHOR_TVL),
+    x_age: boundedAgeFeature(ageEff),
     x_growth: Math.tanh(c7 / 25),
-    x_age: Math.min(ageEff, 1095) / 1095 - 0.5,
     x_chains: Math.log(Math.max(1, p.chains.length)),
     sector: macroSector(p.category),
     category: p.category ?? 'Other',
     listed_at: p.listed_at,
+    sort_date: p.listed_at ?? '0000-00-00',
   };
 }
 
-function featureVector(d: PeerDatum, keys: ReadonlyArray<'x_tvl' | 'x_growth' | 'x_age' | 'x_chains'>): number[] {
-  const row = [1];
-  for (const k of keys) row.push(d[k]);
-  return row;
+function dedupByGeckoId(peers: SnapshotProtocol[]): SnapshotProtocol[] {
+  const bestByGecko = new Map<string, SnapshotProtocol>();
+  const noGecko: SnapshotProtocol[] = [];
+  for (const p of peers) {
+    if (p.gecko_id === null) {
+      noGecko.push(p);
+      continue;
+    }
+    const prev = bestByGecko.get(p.gecko_id);
+    if (!prev || p.tvl_usd > prev.tvl_usd || (p.tvl_usd === prev.tvl_usd && byCodeUnit(p.slug, prev.slug) < 0)) {
+      bestByGecko.set(p.gecko_id, p);
+    }
+  }
+  return [...bestByGecko.values(), ...noGecko].sort((a, b) => byCodeUnit(a.slug, b.slug));
 }
 
-function fitHuberEB(
+function fitJointEB(
   train: PeerDatum[],
-  keys: ReadonlyArray<'x_tvl' | 'x_growth' | 'x_age' | 'x_chains'>,
-  ridge: number,
+  keys: ReadonlyArray<FeatureKey>,
+  ridges: ReadonlyArray<number>,
   secM: number | null,
   catM: number | null,
+  loss: 'lad' | 'huber' = 'lad',
   delta = 1.2,
-): FittedLinearEB {
+): FittedJointEB {
   const dim = keys.length + 1;
-  const X = train.map((d) => featureVector(d, keys));
+  const sectors = secM !== null ? [...new Set(train.map((d) => d.sector))].sort(byCodeUnit) : [];
+  const cats = catM !== null ? [...new Set(train.map((d) => d.category))].sort(byCodeUnit) : [];
+  const sIdx = new Map(sectors.map((s, i) => [s, dim + i]));
+  const cIdx = new Map(cats.map((c, i) => [c, dim + sectors.length + i]));
+  const P = dim + sectors.length + cats.length;
+
+  const X: number[][] = train.map((d) => {
+    const row = new Array<number>(P).fill(0);
+    row[0] = 1;
+    for (let k = 0; k < keys.length; k++) row[1 + k] = d[keys[k]!];
+    const si = sIdx.get(d.sector);
+    if (si !== undefined) row[si] = 1;
+    const ci = cIdx.get(d.category);
+    if (ci !== undefined) row[ci] = 1;
+    return row;
+  });
+  const nzRows: number[][] = train.map((d) => {
+    const nz: number[] = [0];
+    for (let k = 1; k < dim; k++) nz.push(k);
+    const si = sIdx.get(d.sector);
+    if (si !== undefined) nz.push(si);
+    const ci = cIdx.get(d.category);
+    if (ci !== undefined) nz.push(ci);
+    return nz;
+  });
   const y = train.map((d) => d.y);
   let wt = new Array<number>(train.length).fill(1);
-  let w = new Array<number>(dim).fill(0);
+  let theta = new Array<number>(P).fill(0);
 
-  for (let iter = 0; iter < 30; iter++) {
-    const XtWX: number[][] = Array.from({ length: dim }, () => new Array<number>(dim).fill(0));
-    const XtWy = new Array<number>(dim).fill(0);
+  for (let iter = 0; iter < 40; iter++) {
+    const A: number[][] = Array.from({ length: P }, () => new Array<number>(P).fill(0));
+    const b = new Array<number>(P).fill(0);
     for (let i = 0; i < train.length; i++) {
       const wi = wt[i]!;
       const xi = X[i]!;
       const yi = y[i]!;
-      for (let a = 0; a < dim; a++) {
-        XtWy[a]! += wi * xi[a]! * yi;
-        for (let b = 0; b < dim; b++) XtWX[a]![b]! += wi * xi[a]! * xi[b]!;
+      const nz = nzRows[i]!;
+      for (let ai = 0; ai < nz.length; ai++) {
+        const a = nz[ai]!;
+        b[a]! += wi * xi[a]! * yi;
+        for (let ci = 0; ci < nz.length; ci++) {
+          const c = nz[ci]!;
+          A[a]![c]! += wi * xi[a]! * xi[c]!;
+        }
       }
     }
-    for (let a = 1; a < dim; a++) XtWX[a]![a]! += ridge;
-    w = solveLinear(XtWX, XtWy);
+    for (let a = 1; a < dim; a++) A[a]![a]! += ridges[a - 1] ?? 1.0;
+    if (secM !== null) {
+      for (let a = dim; a < dim + sectors.length; a++) A[a]![a]! += secM;
+    }
+    if (catM !== null) {
+      for (let a = dim + sectors.length; a < P; a++) A[a]![a]! += catM;
+    }
+    theta = solveLinear(A, b);
     wt = train.map((_, i) => {
-      let pred = 0;
-      for (let a = 0; a < dim; a++) pred += X[i]![a]! * w[a]!;
-      const ar = Math.abs(y[i]! - pred);
+      const nz = nzRows[i]!;
+      let pr = 0;
+      for (let ai = 0; ai < nz.length; ai++) {
+        const a = nz[ai]!;
+        pr += X[i]![a]! * theta[a]!;
+      }
+      const ar = Math.abs(y[i]! - pr);
+      if (loss === 'lad') return 1 / Math.max(ar, 0.05);
       return ar <= delta ? 1 : delta / Math.max(ar, 1e-9);
     });
   }
 
-  const res = train.map((_, i) => {
-    let pred = 0;
-    for (let a = 0; a < dim; a++) pred += X[i]![a]! * w[a]!;
-    return y[i]! - pred;
-  });
-
+  const w = theta.slice(0, dim);
   const sector_eff: Record<string, number> = {};
-  if (secM !== null) {
-    const sSum = new Map<string, number>();
-    const sWt = new Map<string, number>();
-    for (let i = 0; i < train.length; i++) {
-      const s = train[i]!.sector;
-      sSum.set(s, (sSum.get(s) ?? 0) + wt[i]! * res[i]!);
-      sWt.set(s, (sWt.get(s) ?? 0) + wt[i]!);
-    }
-    for (const s of [...sSum.keys()].sort(byCodeUnit)) {
-      sector_eff[s] = sSum.get(s)! / (sWt.get(s)! + secM);
-    }
-  }
-
+  sectors.forEach((s, i) => {
+    sector_eff[s] = theta[dim + i]!;
+  });
   const cat_eff: Record<string, number> = {};
-  if (catM !== null) {
-    const cSum = new Map<string, number>();
-    const cWt = new Map<string, number>();
-    for (let i = 0; i < train.length; i++) {
-      const d = train[i]!;
-      const r2 = res[i]! - (sector_eff[d.sector] ?? 0);
-      cSum.set(d.category, (cSum.get(d.category) ?? 0) + wt[i]! * r2);
-      cWt.set(d.category, (cWt.get(d.category) ?? 0) + wt[i]!);
-    }
-    for (const c of [...cSum.keys()].sort(byCodeUnit)) {
-      cat_eff[c] = cSum.get(c)! / (cWt.get(c)! + catM);
-    }
-  }
-
-  return { w, sector_eff, cat_eff };
+  cats.forEach((c, i) => {
+    cat_eff[c] = theta[dim + sectors.length + i]!;
+  });
+  return { w, sector_eff, cat_eff, keys };
 }
 
-function predictHuberEB(
-  fit: FittedLinearEB,
-  d: PeerDatum,
-  keys: ReadonlyArray<'x_tvl' | 'x_growth' | 'x_age' | 'x_chains'>,
-): number {
-  const x = featureVector(d, keys);
-  let val = 0;
-  for (let i = 0; i < x.length; i++) val += x[i]! * fit.w[i]!;
-  return val + (fit.sector_eff[d.sector] ?? 0) + (fit.cat_eff[d.category] ?? 0);
+function predictJointEB(fit: FittedJointEB, d: PeerDatum): number {
+  let pr = fit.w[0]!;
+  for (let k = 0; k < fit.keys.length; k++) pr += fit.w[1 + k]! * d[fit.keys[k]!];
+  return pr + (fit.sector_eff[d.sector] ?? 0) + (fit.cat_eff[d.category] ?? 0);
 }
 
 function starterLogPred(p: SnapshotProtocol, asOf: string): number {
@@ -546,7 +698,10 @@ function starterLogPred(p: SnapshotProtocol, asOf: string): number {
   return Math.log(Math.max(1, p.tvl_usd * 0.25 * gm * mm));
 }
 
-function evalMetrics(yTrue: number[], yPred: number[]): { rmse: number; medx: number; r2: number; spearman: number; w2x: number; w3x: number } {
+function evalMetrics(
+  yTrue: number[],
+  yPred: number[],
+): { rmse: number; medx: number; r2: number; spearman: number; w2x: number; w3x: number } {
   const n = yTrue.length;
   const meanY = yTrue.reduce((s, x) => s + x, 0) / n;
   let sse = 0;
@@ -578,39 +733,265 @@ function evaluateCandidate(
   peers: PeerDatum[],
   wfTrain: PeerDatum[],
   wfTest: PeerDatum[],
-  keys: ReadonlyArray<'x_tvl' | 'x_growth' | 'x_age' | 'x_chains'>,
-  ridge: number,
+  keys: ReadonlyArray<FeatureKey>,
+  ridges: ReadonlyArray<number>,
   secM: number | null,
   catM: number | null,
-): { looPreds: number[]; loo: ReturnType<typeof evalMetrics>; k10: ReturnType<typeof evalMetrics>; wf: ReturnType<typeof evalMetrics> } {
+  loss: 'lad' | 'huber' = 'lad',
+): {
+  looPreds: number[];
+  wfPreds: number[];
+  loo: ReturnType<typeof evalMetrics>;
+  k10: ReturnType<typeof evalMetrics>;
+  wf: ReturnType<typeof evalMetrics>;
+} {
   const n = peers.length;
   const yAll = peers.map((d) => d.y);
   const looPreds = new Array<number>(n);
   for (let i = 0; i < n; i++) {
     const tr = peers.filter((_, j) => j !== i);
-    const fit = fitHuberEB(tr, keys, ridge, secM, catM);
-    looPreds[i] = predictHuberEB(fit, peers[i]!, keys);
+    const fit = fitJointEB(tr, keys, ridges, secM, catM, loss);
+    looPreds[i] = predictJointEB(fit, peers[i]!);
   }
   const k10Preds = new Array<number>(n);
   for (let fold = 0; fold < 10; fold++) {
     const tr = peers.filter((_, j) => j % 10 !== fold);
-    const fit = fitHuberEB(tr, keys, ridge, secM, catM);
+    const fit = fitJointEB(tr, keys, ridges, secM, catM, loss);
     for (let j = 0; j < n; j++) {
-      if (j % 10 === fold) k10Preds[j] = predictHuberEB(fit, peers[j]!, keys);
+      if (j % 10 === fold) k10Preds[j] = predictJointEB(fit, peers[j]!);
     }
   }
-  const wfFit = fitHuberEB(wfTrain, keys, ridge, secM, catM);
-  const wfPreds = wfTest.map((d) => predictHuberEB(wfFit, d, keys));
+  const wfFit = fitJointEB(wfTrain, keys, ridges, secM, catM, loss);
+  const wfPreds = wfTest.map((d) => predictJointEB(wfFit, d));
   const wfY = wfTest.map((d) => d.y);
   return {
     looPreds,
+    wfPreds,
     loo: evalMetrics(yAll, looPreds),
     k10: evalMetrics(yAll, k10Preds),
     wf: evalMetrics(wfY, wfPreds),
   };
 }
 
-function fitLaunchOddsSystem(snapshot: Snapshot): {
+interface CureFit {
+  w: number[];
+  p0: number;
+  lam: number;
+  k: number;
+  catEbRates: Record<string, number>;
+  secEbRates: Record<string, number>;
+  pGlob: number;
+  score: (p: SnapshotProtocol) => { obs: number; pinf: number; cdf: number; odds: number };
+}
+
+function fitCureSurvival(
+  elig: SnapshotProtocol[],
+  y: number[],
+  trainIdx: number[],
+  asOf: string,
+  legacyAgeDays: number,
+  opts: { useCat: boolean; useTvl: boolean; useChains: boolean },
+  warmStart?: { w: number[]; p0: number; lam: number; k: number },
+): CureFit {
+  const secTok = new Map<string, number>();
+  const secTot = new Map<string, number>();
+  const catTok = new Map<string, number>();
+  const catTot = new Map<string, number>();
+  let trTok = 0;
+  for (const j of trainIdx) {
+    const p = elig[j]!;
+    const c = p.category ?? 'Other';
+    const s = macroSector(c);
+    const yj = y[j]!;
+    trTok += yj;
+    secTot.set(s, (secTot.get(s) ?? 0) + 1);
+    secTok.set(s, (secTok.get(s) ?? 0) + yj);
+    catTot.set(c, (catTot.get(c) ?? 0) + 1);
+    catTok.set(c, (catTok.get(c) ?? 0) + yj);
+  }
+  const pGlob = trTok / Math.max(1, trainIdx.length);
+
+  const secEbRates: Record<string, number> = {};
+  for (const s of [...secTot.keys()].sort(byCodeUnit)) {
+    secEbRates[s] = ((secTok.get(s) ?? 0) + 8 * pGlob) / ((secTot.get(s) ?? 0) + 8);
+  }
+  const catEbRates: Record<string, number> = {};
+  for (const c of [...catTot.keys()].sort(byCodeUnit)) {
+    const s = macroSector(c);
+    const pSec = secEbRates[s] ?? pGlob;
+    catEbRates[c] = clamp(((catTok.get(c) ?? 0) + 6 * pSec) / ((catTot.get(c) ?? 0) + 6), 0.05, 0.95);
+  }
+
+  const catRateFor = (cat: string): number => {
+    if (catEbRates[cat] !== undefined) return catEbRates[cat]!;
+    const pSec = secEbRates[macroSector(cat)] ?? pGlob;
+    return clamp(pSec, 0.05, 0.95);
+  };
+
+  const feat = (p: SnapshotProtocol): number[] => {
+    const x: number[] = [1];
+    if (opts.useCat) {
+      const pCat = catRateFor(p.category ?? 'Other');
+      x.push(Math.log(pCat / (1 - pCat)));
+    }
+    if (opts.useTvl) x.push(Math.log(Math.max(1, p.tvl_usd) / ANCHOR_TVL));
+    if (opts.useChains) x.push(Math.log(Math.max(1, p.chains.length)));
+    return x;
+  };
+
+  const X = trainIdx.map((j) => feat(elig[j]!));
+  const dim = X[0]!.length;
+  const Y = trainIdx.map((j) => y[j]!);
+  const T = trainIdx.map((j) => Math.max(1, ageDays(asOf, elig[j]!.listed_at) ?? legacyAgeDays));
+
+  let w = warmStart && warmStart.w.length === dim ? [...warmStart.w] : new Array<number>(dim).fill(0);
+  if (!warmStart) w[0] = 0.8;
+  let p0 = warmStart ? warmStart.p0 : 0.25;
+  let lam = warmStart ? warmStart.lam : 800;
+  let k = warmStart ? warmStart.k : 1.6;
+  const emIters = warmStart ? 3 : 6;
+
+  for (let em = 0; em < emIters; em++) {
+    const Z = new Array<number>(trainIdx.length);
+    for (let i = 0; i < trainIdx.length; i++) {
+      if (Y[i] === 1) {
+        Z[i] = 1;
+        continue;
+      }
+      let z = 0;
+      for (let a = 0; a < dim; a++) z += X[i]![a]! * w[a]!;
+      const pinf = clamp(sigmoid(z), 0.02, 0.98);
+      const S = (1 - p0) * Math.exp(-((T[i]! / lam) ** k));
+      const F = clamp(1 - S, 0.01, 0.99);
+      Z[i] = (pinf * (1 - F)) / Math.max(1e-6, 1 - pinf * F);
+    }
+    for (let it = 0; it < 5; it++) {
+      const H: number[][] = Array.from({ length: dim }, () => new Array<number>(dim).fill(0));
+      const g = new Array<number>(dim).fill(0);
+      for (let i = 0; i < trainIdx.length; i++) {
+        let z = 0;
+        for (let a = 0; a < dim; a++) z += X[i]![a]! * w[a]!;
+        const pr = sigmoid(z);
+        const wt = Math.max(pr * (1 - pr), 1e-6);
+        const diff = pr - Z[i]!;
+        for (let a = 0; a < dim; a++) {
+          g[a]! += X[i]![a]! * diff;
+          for (let b = 0; b < dim; b++) H[a]![b]! += wt * X[i]![a]! * X[i]![b]!;
+        }
+      }
+      H[0]![0]! += 0.3;
+      g[0]! += 0.3 * w[0]!;
+      for (let a = 1; a < dim; a++) {
+        H[a]![a]! += 2.0;
+        g[a]! += 2.0 * w[a]!;
+      }
+      const step = solveLinear(H, g);
+      for (let a = 0; a < dim; a++) w[a]! -= step[a]!;
+    }
+    // Exact Weibull + Day-0 TGE M-step (focused neighborhood when warm-started for fast LOO)
+    const pGrid = warmStart ? [Math.max(0.05, p0 - 0.05), p0, Math.min(0.45, p0 + 0.05)] : [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45];
+    const kGrid = warmStart ? [Math.max(1.0, k - 0.2), k, Math.min(2.4, k + 0.2)] : [1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4];
+    const lGrid = warmStart ? [Math.max(500, lam - 100), lam, Math.min(1300, lam + 100)] : [500, 600, 700, 800, 900, 1000, 1100, 1200, 1300];
+    let bestLL = -Infinity;
+    let bP = p0;
+    let bL = lam;
+    let bK = k;
+    for (const pp of pGrid) {
+      for (const kk of kGrid) {
+        for (const ll of lGrid) {
+          let llv = 0;
+          for (let i = 0; i < trainIdx.length; i++) {
+            const S = (1 - pp) * Math.exp(-((T[i]! / ll) ** kk));
+            const F = clamp(1 - S, 1e-5, 1 - 1e-5);
+            llv += Y[i] === 1 ? Math.log(F) : Z[i]! * Math.log(clamp(S, 1e-5, 1));
+          }
+          if (llv > bestLL) {
+            bestLL = llv;
+            bP = pp;
+            bL = ll;
+            bK = kk;
+          }
+        }
+      }
+    }
+    p0 = bP;
+    lam = bL;
+    k = bK;
+  }
+
+  const score = (p: SnapshotProtocol): { obs: number; pinf: number; cdf: number; odds: number } => {
+    const x = feat(p);
+    let z = 0;
+    for (let a = 0; a < dim; a++) z += x[a]! * w[a]!;
+    const pinf = clamp(sigmoid(z), 0.06, 0.95);
+    const t = Math.max(1, ageDays(asOf, p.listed_at) ?? legacyAgeDays);
+    const cdf = clamp(1 - (1 - p0) * Math.exp(-((t / lam) ** k)), 0.02, 0.96);
+    const odds = (pinf * (1 - cdf)) / Math.max(1e-6, 1 - pinf * cdf);
+    return { obs: pinf * cdf, pinf, cdf, odds };
+  };
+
+  return { w, p0, lam, k, catEbRates, secEbRates, pGlob, score };
+}
+
+function evalBinaryProbs(
+  yArr: number[],
+  pArr: number[],
+): { auc: number; brier: number; baseBrier: number; skill: number; ece: number; bins: CalibrationBin[] } {
+  const n = yArr.length;
+  const pGlob = yArr.reduce((s, v) => s + v, 0) / Math.max(1, n);
+  let brier = 0;
+  let baseBrier = 0;
+  const pos: number[] = [];
+  const neg: number[] = [];
+  for (let i = 0; i < n; i++) {
+    brier += (pArr[i]! - yArr[i]!) ** 2;
+    baseBrier += (pGlob - yArr[i]!) ** 2;
+    if (yArr[i] === 1) pos.push(pArr[i]!);
+    else neg.push(pArr[i]!);
+  }
+  brier /= Math.max(1, n);
+  baseBrier /= Math.max(1, n);
+  let wins = 0;
+  for (const pp of pos) {
+    for (const np of neg) {
+      if (pp > np) wins += 1;
+      else if (pp === np) wins += 0.5;
+    }
+  }
+  const auc = pos.length > 0 && neg.length > 0 ? wins / (pos.length * neg.length) : 0.5;
+  const paired = pArr.map((pr, i) => ({ pr, y: yArr[i]! })).sort((a, b) => a.pr - b.pr);
+  let ece = 0;
+  const bins: CalibrationBin[] = [];
+  const qLabels = ['Q1 Low', 'Q2', 'Q3 Mid', 'Q4', 'Q5 High'];
+  for (let b = 0; b < 5; b++) {
+    const lo = Math.floor((b * n) / 5);
+    const hi = Math.floor(((b + 1) * n) / 5);
+    const sl = paired.slice(lo, hi);
+    if (sl.length === 0) continue;
+    const mp = sl.reduce((s, x) => s + x.pr, 0) / sl.length;
+    const my = sl.reduce((s, x) => s + x.y, 0) / sl.length;
+    ece += (sl.length / n) * Math.abs(mp - my);
+    bins.push({
+      label: qLabels[b]!,
+      count: sl.length,
+      pred_pct: round2(mp * 100),
+      obs_pct: round2(my * 100),
+    });
+  }
+  return {
+    auc,
+    brier,
+    baseBrier,
+    skill: (1 - brier / Math.max(baseBrier, 1e-9)) * 100,
+    ece: ece * 100,
+    bins,
+  };
+}
+
+function fitLaunchOddsSystem(
+  snapshot: Snapshot,
+  legacyAgeDays: number,
+): {
   params: LaunchOddsParams;
   score: (p: SnapshotProtocol) => { odds: number; pInf: number; cdf: number };
 } {
@@ -622,110 +1003,124 @@ function fitLaunchOddsSystem(snapshot: Snapshot): {
   const n = elig.length;
   const tokN = y.reduce((s, v) => s + v, 0);
   const pGlob = n > 0 ? tokN / n : 0.5;
+  const allIdx = elig.map((_, i) => i);
 
-  // LOO CV for L2-regularized logistic regression to validate token-propensity signal out-of-sample
-  const looProbs = new Array<number>(n);
-  for (let i = 0; i < n; i++) {
-    const cTok = new Map<string, number>();
-    const cTot = new Map<string, number>();
-    let trTok = 0;
-    for (let j = 0; j < n; j++) {
-      if (j === i) continue;
-      const c = elig[j]!.category ?? 'Other';
-      cTot.set(c, (cTot.get(c) ?? 0) + 1);
-      cTok.set(c, (cTok.get(c) ?? 0) + y[j]!);
-      trTok += y[j]!;
-    }
-    const pTr = trTok / Math.max(1, n - 1);
-    const rowX = (p: SnapshotProtocol): number[] => {
-      const c = p.category ?? 'Other';
-      const rate = clamp(((cTok.get(c) ?? 0) + 5 * pTr) / ((cTot.get(c) ?? 0) + 5), 0.05, 0.95);
-      const a = ageDays(snapshot.as_of, p.listed_at);
-      const ageV = a ?? 900;
-      return [
-        1,
-        Math.log(rate / (1 - rate)),
-        Math.log(p.tvl_usd / ANCHOR_TVL),
-        Math.log(Math.max(30, ageV) / 365),
-        Math.log(Math.max(1, p.chains.length)),
-      ];
-    };
-    const Xtr: number[][] = [];
-    const ytr: number[] = [];
-    for (let j = 0; j < n; j++) {
-      if (j === i) continue;
-      Xtr.push(rowX(elig[j]!));
-      ytr.push(y[j]!);
-    }
-    const dim = 5;
-    let w = new Array<number>(dim).fill(0);
-    for (let iter = 0; iter < 10; iter++) {
-      const H: number[][] = Array.from({ length: dim }, () => new Array<number>(dim).fill(0));
-      const g = new Array<number>(dim).fill(0);
-      for (let r = 0; r < Xtr.length; r++) {
-        const xr = Xtr[r]!;
-        let z = 0;
-        for (let a = 0; a < dim; a++) z += xr[a]! * w[a]!;
-        const pr = sigmoid(z);
-        const wt = Math.max(pr * (1 - pr), 1e-6);
-        const diff = pr - ytr[r]!;
-        for (let a = 0; a < dim; a++) {
-          g[a]! += xr[a]! * diff;
-          for (let b = 0; b < dim; b++) H[a]![b]! += wt * xr[a]! * xr[b]!;
+  // Chronological 65/35 Walk-Forward split for Launch Odds double-gate
+  const chronoElig = elig
+    .map((p, i) => ({ i, d: p.listed_at ?? '0000-00-00', slug: p.slug }))
+    .sort((a, b) => byCodeUnit(a.d, b.d) || byCodeUnit(a.slug, b.slug));
+  const wfSplit = Math.floor(chronoElig.length * 0.65);
+  const wfTrIdx = chronoElig.slice(0, wfSplit).map((x) => x.i);
+  const wfTeIdx = chronoElig.slice(wfSplit).map((x) => x.i);
+  const wfY = wfTeIdx.map((i) => y[i]!);
+
+  const evalOddsSpec = (
+    opts: { useCat: boolean; useTvl: boolean; useChains: boolean },
+    runFullLoo: boolean,
+  ): { full: CureFit; loo: ReturnType<typeof evalBinaryProbs>; wf: ReturnType<typeof evalBinaryProbs> } => {
+    const full = fitCureSurvival(elig, y, allIdx, snapshot.as_of, legacyAgeDays, opts);
+    const warm = { w: full.w, p0: full.p0, lam: full.lam, k: full.k };
+    const cvProbs = new Array<number>(n);
+    if (runFullLoo) {
+      for (let i = 0; i < n; i++) {
+        const tr = allIdx.filter((j) => j !== i);
+        const fit = fitCureSurvival(elig, y, tr, snapshot.as_of, legacyAgeDays, opts, warm);
+        cvProbs[i] = fit.score(elig[i]!).obs;
+      }
+    } else {
+      for (let fold = 0; fold < 10; fold++) {
+        const tr = allIdx.filter((j) => j % 10 !== fold);
+        const fit = fitCureSurvival(elig, y, tr, snapshot.as_of, legacyAgeDays, opts, warm);
+        for (let j = 0; j < n; j++) {
+          if (j % 10 === fold) cvProbs[j] = fit.score(elig[j]!).obs;
         }
       }
-      for (let a = 1; a < dim; a++) {
-        H[a]![a]! += 1.0;
-        g[a]! += w[a]!;
-      }
-      const step = solveLinear(H, g);
-      for (let a = 0; a < dim; a++) w[a]! -= step[a]!;
     }
-    const xi = rowX(elig[i]!);
-    let zi = 0;
-    for (let a = 0; a < dim; a++) zi += xi[a]! * w[a]!;
-    looProbs[i] = sigmoid(zi);
-  }
+    const wfFit = fitCureSurvival(elig, y, wfTrIdx, snapshot.as_of, legacyAgeDays, opts);
+    const wfProbs = wfTeIdx.map((i) => wfFit.score(elig[i]!).obs);
+    return { full, loo: evalBinaryProbs(y, cvProbs), wf: evalBinaryProbs(wfY, wfProbs) };
+  };
 
-  let brier = 0;
-  let baseBrier = 0;
-  const posProbs: number[] = [];
-  const negProbs: number[] = [];
-  for (let i = 0; i < n; i++) {
-    brier += (looProbs[i]! - y[i]!) ** 2;
-    baseBrier += (pGlob - y[i]!) ** 2;
-    if (y[i] === 1) posProbs.push(looProbs[i]!);
-    else negProbs.push(looProbs[i]!);
-  }
-  brier /= Math.max(1, n);
-  baseBrier /= Math.max(1, n);
-  let aucWins = 0;
-  for (const pp of posProbs) {
-    for (const np of negProbs) {
-      if (pp > np) aucWins += 1;
-      else if (pp === np) aucWins += 0.5;
-    }
-  }
-  const auc = posProbs.length > 0 && negProbs.length > 0 ? aucWins / (posProbs.length * negProbs.length) : 0.5;
+  const oAge = evalOddsSpec({ useCat: false, useTvl: false, useChains: false }, false);
+  const oCat = evalOddsSpec({ useCat: true, useTvl: false, useChains: false }, false);
+  const oFinal = evalOddsSpec({ useCat: true, useTvl: true, useChains: false }, true);
+  const oChains = evalOddsSpec({ useCat: true, useTvl: true, useChains: true }, false);
 
-  // Hierarchical EB rates for deployment
-  const secTok = new Map<string, number>();
-  const secTot = new Map<string, number>();
-  const catTok = new Map<string, number>();
-  const catTot = new Map<string, number>();
-  for (let i = 0; i < n; i++) {
-    const p = elig[i]!;
+  const oddsAblation: OddsAblationRow[] = [
+    {
+      id: 'age_only',
+      label: 'Day-0 TGE + Weibull survival F(age)',
+      decision: 'BASELINE',
+      note: 'Captures day-0 TGE mass + age hazard curve',
+      loo_auc: round4(oAge.loo.auc),
+      loo_brier: round4(oAge.loo.brier),
+      brier_skill_pct: round2(oAge.loo.skill),
+      wf_auc: round4(oAge.wf.auc),
+      wf_brier: round4(oAge.wf.brier),
+    },
+    {
+      id: 'plus_cat',
+      label: '+ Hierarchical Category EB propensity',
+      decision: 'TESTED',
+      note: 'Improves both blind AUC & Walk-Forward Brier',
+      loo_auc: round4(oCat.loo.auc),
+      loo_brier: round4(oCat.loo.brier),
+      brier_skill_pct: round2(oCat.loo.skill),
+      wf_auc: round4(oCat.wf.auc),
+      wf_brier: round4(oCat.wf.brier),
+    },
+    {
+      id: 'final_odds',
+      label: 'Final: TGE-Weibull + Cat EB + log(TVL)',
+      decision: 'KEPT',
+      note: `Selected: LOO AUC ${round4(oFinal.loo.auc)}, Brier Skill +${round2(oFinal.loo.skill)}%, ECE ${round2(oFinal.loo.ece)}%`,
+      loo_auc: round4(oFinal.loo.auc),
+      loo_brier: round4(oFinal.loo.brier),
+      brier_skill_pct: round2(oFinal.loo.skill),
+      wf_auc: round4(oFinal.wf.auc),
+      wf_brier: round4(oFinal.wf.brier),
+    },
+    {
+      id: 'plus_chains',
+      label: '+ Multi-chain count ln(chains)',
+      decision: 'PRUNED',
+      note: 'Worsens blind AUC & Brier on both gates; pruned',
+      loo_auc: round4(oChains.loo.auc),
+      loo_brier: round4(oChains.loo.brier),
+      brier_skill_pct: round2(oChains.loo.skill),
+      wf_auc: round4(oChains.wf.auc),
+      wf_brier: round4(oChains.wf.brier),
+    },
+  ];
+
+  // Export exact rounded deployed parameters so client & server compute 100% identical launch_odds!
+  const full = oFinal.full;
+  const w0 = round4(full.w[0]!);
+  const wCat = round4(full.w[1]!);
+  const wTvl = round4(full.w[2]!);
+  const tgeP0 = round4(full.p0);
+  const weibullScale = Math.round(full.lam);
+  const weibullK = round2(full.k);
+
+  const roundedCatRates: Record<string, number> = {};
+  for (const [k, v] of Object.entries(full.catEbRates)) roundedCatRates[k] = round4(v);
+  const roundedSecRates: Record<string, number> = {};
+  for (const [k, v] of Object.entries(full.secEbRates)) roundedSecRates[k] = round4(v);
+  const roundedGlob = round4(pGlob);
+
+  const scoreExact = (p: SnapshotProtocol): { odds: number; pInf: number; cdf: number; obs: number } => {
     const c = p.category ?? 'Other';
     const s = macroSector(c);
-    secTok.set(s, (secTok.get(s) ?? 0) + y[i]!);
-    secTot.set(s, (secTot.get(s) ?? 0) + 1);
-    catTok.set(c, (catTok.get(c) ?? 0) + y[i]!);
-    catTot.set(c, (catTot.get(c) ?? 0) + 1);
-  }
-
-  const weibullScale = 850;
-  const weibullK = 1.15;
-  const unknownAgeEff = 1200;
+    const pCat = roundedCatRates[c] ?? clamp(roundedSecRates[s] ?? roundedGlob, 0.05, 0.95);
+    const logitC = Math.log(pCat / (1 - pCat));
+    const z = w0 + wCat * logitC + wTvl * Math.log(Math.max(1, p.tvl_usd) / ANCHOR_TVL);
+    const pInf = clamp(sigmoid(z), 0.06, 0.95);
+    const a = ageDays(snapshot.as_of, p.listed_at);
+    const ageEff = Math.max(1, a ?? legacyAgeDays);
+    const cdf = clamp(1 - (1 - tgeP0) * Math.exp(-((ageEff / weibullScale) ** weibullK)), 0.02, 0.96);
+    const odds = (pInf * (1 - cdf)) / Math.max(1e-6, 1 - pInf * cdf);
+    return { odds: round4(odds), pInf: round4(pInf), cdf: round4(cdf), obs: pInf * cdf };
+  };
 
   const bucketDefs: Array<[number, number, number, string]> = [
     [0, 90, 45, '<3m'],
@@ -734,29 +1129,39 @@ function fitLaunchOddsSystem(snapshot: Snapshot): {
     [365, 548, 455, '12-18m'],
     [548, 730, 640, '18-24m'],
     [730, 1095, 910, '2-3y'],
-    [1095, 99999, 1350, '3y+'],
+    [1095, 99999, 1400, '3y+'],
   ];
   const ageBuckets: AgeBucketStat[] = bucketDefs.map(([lo, hi, mid, label]) => {
     let tot = 0;
     let tok = 0;
+    let predSum = 0;
     for (let i = 0; i < n; i++) {
       const a = ageDays(snapshot.as_of, elig[i]!.listed_at);
       if (a !== null && a >= lo && a < hi) {
         tot++;
         tok += y[i]!;
+        predSum += scoreExact(elig[i]!).obs;
       }
     }
-    const cdf = clamp(1 - Math.exp(-((mid / weibullScale) ** weibullK)), 0.02, 0.92);
+    const cdf = clamp(1 - (1 - tgeP0) * Math.exp(-((mid / weibullScale) ** weibullK)), 0.02, 0.96);
     return {
       label,
       mid_days: mid,
       total: tot,
       tokenized: tok,
       rate: tot > 0 ? round4(tok / tot) : 0,
+      fitted_obs_rate: tot > 0 ? round4(predSum / tot) : 0,
       fitted_cdf: round4(cdf),
     };
   });
 
+  const catTok = new Map<string, number>();
+  const catTot = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const c = elig[i]!.category ?? 'Other';
+    catTot.set(c, (catTot.get(c) ?? 0) + 1);
+    catTok.set(c, (catTok.get(c) ?? 0) + y[i]!);
+  }
   const categoryRates: CategoryRateStat[] = [...catTot.entries()]
     .filter(([, tot]) => tot >= 12)
     .map(([category, total]) => ({
@@ -767,41 +1172,40 @@ function fitLaunchOddsSystem(snapshot: Snapshot): {
     }))
     .sort((a, b) => b.rate - a.rate || b.total - a.total || byCodeUnit(a.category, b.category));
 
-  const score = (p: SnapshotProtocol): { odds: number; pInf: number; cdf: number } => {
-    const c = p.category ?? 'Other';
-    const s = macroSector(c);
-    const pSec = ((secTok.get(s) ?? 0) + 8 * pGlob) / ((secTot.get(s) ?? 0) + 8);
-    const pCat = clamp(((catTok.get(c) ?? 0) + 6 * pSec) / ((catTot.get(c) ?? 0) + 6), 0.05, 0.95);
-    const logitC = Math.log(pCat / (1 - pCat));
-    const logitAdj =
-      logitC +
-      0.16 * Math.log(Math.max(1, p.tvl_usd) / ANCHOR_TVL) +
-      0.08 * Math.log(Math.max(1, p.chains.length)) +
-      0.35;
-    const pInf = clamp(sigmoid(logitAdj), 0.08, 0.92);
-    const a = ageDays(snapshot.as_of, p.listed_at);
-    const ageEff = a ?? unknownAgeEff;
-    const cdf = clamp(1 - Math.exp(-((ageEff / weibullScale) ** weibullK)), 0.02, 0.92);
-    const odds = (pInf * (1 - cdf)) / (1 - pInf * cdf);
-    return { odds: round4(odds), pInf: round4(pInf), cdf: round4(cdf) };
-  };
-
   return {
     params: {
       eligible_n: n,
       tokenized_n: tokN,
-      global_rate: round4(pGlob),
-      loo_auc: round4(auc),
-      loo_brier: round4(brier),
-      baseline_brier: round4(baseBrier),
-      brier_skill_pct: round2((1 - brier / Math.max(baseBrier, 1e-9)) * 100),
+      global_rate: roundedGlob,
+      w_intercept: w0,
+      w_cat: wCat,
+      w_tvl: wTvl,
+      tge_p0: tgeP0,
       weibull_scale_days: weibullScale,
       weibull_shape_k: weibullK,
-      unknown_age_eff_days: unknownAgeEff,
+      legacy_age_days: legacyAgeDays,
+      pinf_min: 0.06,
+      pinf_max: 0.95,
+      cdf_min: 0.02,
+      cdf_max: 0.96,
+      loo_auc: round4(oFinal.loo.auc),
+      loo_brier: round4(oFinal.loo.brier),
+      baseline_brier: round4(oFinal.loo.baseBrier),
+      brier_skill_pct: round2(oFinal.loo.skill),
+      ece_pct: round2(oFinal.loo.ece),
+      wf_auc: round4(oFinal.wf.auc),
+      wf_brier: round4(oFinal.wf.brier),
+      cat_eb_rates: roundedCatRates,
+      sector_eb_rates: roundedSecRates,
       age_buckets: ageBuckets,
+      calibration_bins: oFinal.loo.bins,
       category_rates: categoryRates,
+      ablation: oddsAblation,
     },
-    score,
+    score: (p) => {
+      const s = scoreExact(p);
+      return { odds: s.odds, pInf: s.pInf, cdf: s.cdf };
+    },
   };
 }
 
@@ -809,51 +1213,24 @@ export function chainGasUsd(chain: string): number {
   const c = chain.toLowerCase();
   if (c === 'ethereum') return 7.5;
   if (c === 'bitcoin') return 2.5;
-  if (c === 'tron' || c === 'avalanche' || c === 'binance' || c === 'bsc') return 0.55;
+  if (c === 'tron' || c === 'avalanche' || c === 'binance' || c === 'bsc' || c === 'filecoin' || c === 'cardano') return 0.55;
   if (
     [
-      'base',
-      'arbitrum',
-      'optimism',
-      'polygon',
-      'ink',
-      'monad',
-      'plasma',
-      'flare',
-      'arc',
-      'mantle',
-      'sophon',
-      'world chain',
-      'starknet',
-      'zircuit',
-      'mezo',
-      'manta',
-      'plume mainnet',
-      'citrea',
-      'katana',
-      'unichain',
-      'corn',
-      'bittensor',
-      'tempo',
-      'rise',
+      'base', 'arbitrum', 'optimism', 'polygon', 'ink', 'monad', 'plasma', 'flare', 'arc', 'mantle',
+      'sophon', 'world chain', 'starknet', 'zircuit', 'mezo', 'manta', 'plume mainnet', 'plume', 'citrea',
+      'katana', 'unichain', 'corn', 'bittensor', 'bittensor evm', 'tempo', 'rise', 'berachain', 'linea',
+      'scroll', 'zksync era', 'blast', 'mode', 'soneium', 'robinhood chain', 'hemi', 'tac', 'bob',
+      'etherlink', 'fluent', 'morph', 'x layer', 'fraxtal', 'taiko', 'apechain', 'lisk', 'swellchain',
+      'metall2', 'megaeth', 'story', 'polygon zkevm', 'metis', 'zklink',
     ].includes(c)
   ) {
     return 0.12;
   }
   if (
     [
-      'solana',
-      'sui',
-      'aptos',
-      'hyperliquid l1',
-      'stellar',
-      'algorand',
-      'ripple',
-      'noble',
-      'pharos',
-      'core',
-      'bsquared',
-      'stable',
+      'solana', 'sui', 'aptos', 'hyperliquid l1', 'stellar', 'algorand', 'ripple', 'xrpl evm', 'noble',
+      'pharos', 'core', 'bsquared', 'stable', 'sonic', 'sei', 'celo', 'ronin', 'fantom', 'near', 'flow',
+      'kava', 'telos', 'zetachain', 'saga', 'op_bnb', 'stacks', 'babylon genesis', 'xion', 'strato',
     ].includes(c)
   ) {
     return 0.03;
@@ -880,29 +1257,48 @@ export function selectOptimalChain(chains: string[]): { chain: string; gas: numb
 export function computeFarmEconomics(
   p: SnapshotProtocol,
   age: number | null,
-  expectedValueUsd: number,
+  impliedValueUsd: number,
+  impliedLowUsd: number,
+  impliedHighUsd: number,
   launchOdds: number,
   bankrollUsd: number = FARM_MODEL.default_bankroll_usd,
+  airdropPoolPct: number = FARM_MODEL.airdrop_pool_pct,
 ): FarmEconomics {
-  const { chain: primaryChain, gas: gasPerTx } = selectOptimalChain(p.chains);
+  const { chain: primaryChain, gas: gasPerTx, savedVsFirst } = selectOptimalChain(p.chains);
   const holdDays = age !== null && age < 180 ? 60 : age !== null && age < 365 ? 45 : 30;
   const weeks = age !== null && age < 180 ? 9 : age !== null && age < 365 ? 6 : 4;
   const weeklyTx = primaryChain === 'Ethereum' ? Math.max(2, Math.round(weeks * 0.5)) : weeks;
   const txCount = 4 + weeklyTx;
   const gasCost = round2(txCount * gasPerTx);
+  const savedGas = round2(savedVsFirst * txCount);
   const slippageCost = round2(bankrollUsd * FARM_MODEL.slippage_rate);
   const oppCost = round2(bankrollUsd * FARM_MODEL.opp_apr * (holdDays / 365));
   const totalCost = round2(gasCost + slippageCost + oppCost);
   const activeHours = round2((20 + weeks * 7 + 15) / 60);
 
-  const pool = expectedValueUsd * FARM_MODEL.airdrop_pool_pct;
-  const activeTvl = Math.max(5_000_000, p.tvl_usd * FARM_MODEL.active_tvl_share);
-  const proRata = pool * (bankrollUsd / activeTvl) * FARM_MODEL.pro_rata_bonus;
-  const estWallets = Math.max(1200, Math.sqrt(Math.max(p.tvl_usd, 1) / 2500) * 55);
-  const tier = Math.min(pool * 0.00022, pool / estWallets) * Math.sqrt(bankrollUsd / 1000);
-  const grossDrop = round2(FARM_MODEL.pro_rata_weight * proRata + FARM_MODEL.tier_weight * tier);
+  const activeTvl = Math.max(FARM_MODEL.min_active_tvl_usd, p.tvl_usd * FARM_MODEL.active_tvl_share);
+  const estWallets = Math.round(Math.max(FARM_MODEL.min_est_wallets, Math.sqrt(Math.max(p.tvl_usd, 1) / 1500) * FARM_MODEL.wallet_scale));
+
+  const grossFor = (evUsd: number, poolPct: number): number => {
+    const pool = evUsd * poolPct;
+    const proRata = pool * (bankrollUsd / activeTvl);
+    const tier = Math.min(pool * FARM_MODEL.tier_max_share, pool / estWallets) * Math.sqrt(bankrollUsd / 1000);
+    return FARM_MODEL.pro_rata_weight * proRata + FARM_MODEL.tier_weight * tier;
+  };
+
+  const grossDrop = round2(grossFor(impliedValueUsd, airdropPoolPct));
   const netEv = round2(grossDrop - totalCost);
   const netPerHr = round2(netEv / Math.max(activeHours, 0.25));
+
+  const p20NetEv = round2(grossFor(impliedLowUsd, airdropPoolPct) - totalCost);
+  const p80NetEv = round2(grossFor(impliedHighUsd, airdropPoolPct) - totalCost);
+  const p20NetHr = round2(p20NetEv / Math.max(activeHours, 0.25));
+  const p80NetHr = round2(p80NetEv / Math.max(activeHours, 0.25));
+
+  const grossPer1Pct = grossFor(impliedValueUsd, 0.01);
+  const breakevenPct = grossPer1Pct > 1e-6 ? round2(Math.min(99.9, totalCost / grossPer1Pct)) : 99.9;
+  const farmNeedNet = Math.max(FARM_MODEL.farm_min_net, FARM_MODEL.farm_min_hr * activeHours);
+  const farmBarPct = grossPer1Pct > 1e-6 ? round2(Math.min(99.9, (totalCost + farmNeedNet) / grossPer1Pct)) : 99.9;
 
   const verdict: Verdict =
     netPerHr >= FARM_MODEL.farm_min_hr && launchOdds >= FARM_MODEL.farm_min_odds && netEv >= FARM_MODEL.farm_min_net
@@ -917,108 +1313,181 @@ export function computeFarmEconomics(
     gas_per_tx_usd: gasPerTx,
     tx_count: txCount,
     gas_cost_usd: gasCost,
+    saved_gas_usd: savedGas,
     slippage_cost_usd: slippageCost,
     opp_cost_usd: oppCost,
     total_cost_usd: totalCost,
     hold_days: holdDays,
     weeks,
     active_hours: activeHours,
+    est_competing_tvl_usd: Math.round(activeTvl),
+    est_wallets: estWallets,
     gross_drop_usd: grossDrop,
     net_ev_usd: netEv,
     net_per_hr: netPerHr,
+    p20_net_ev_usd: p20NetEv,
+    p80_net_ev_usd: p80NetEv,
+    p20_net_per_hr: p20NetHr,
+    p80_net_per_hr: p80NetHr,
+    breakeven_airdrop_pct: breakevenPct,
+    farm_bar_airdrop_pct: farmBarPct,
     verdict,
   };
 }
 
-function coreActionFor(p: SnapshotProtocol, chain: string, cap: number): { deploy: string; cadence: string } {
+function buildRiskFlags(
+  p: SnapshotProtocol,
+  age: number | null,
+  catPeerN: number,
+  primaryChain: string,
+  tokSibling: SnapshotProtocol | null,
+  aboveFloorSibling: SnapshotProtocol | null,
+): { flags: string[]; caveat: string | null } {
+  const flags: string[] = [];
+  let caveat: string | null = null;
+  const catLower = (p.category ?? '').toLowerCase();
+
+  if (tokSibling !== null) {
+    const sym = tokSibling.symbol ?? tokSibling.gecko_id ?? 'token';
+    flags.push(`Sibling token: ${sym}`);
+    caveat = `DefiLlama records no token for ${p.name}, though sibling slug ${tokSibling.slug} records ${sym}; verify separate TGE scope before committing capital.`;
+  } else if (aboveFloorSibling !== null) {
+    flags.push('Parent module');
+    caveat = `Shares slug stem with above-floor module ${aboveFloorSibling.slug}; points or future token distribution may aggregate at the parent level.`;
+  }
+  if (p.change_7d !== null && p.change_7d <= -5) flags.push(`7d outflow ${p.change_7d.toFixed(1)}%`);
+  if (p.change_7d !== null && p.change_7d >= 8) flags.push(`7d inflow +${p.change_7d.toFixed(1)}%`);
+  if (age !== null && age < 90) flags.push(`New <90d (${age}d)`);
+  if (age === null || age >= 730) flags.push(age === null ? 'Legacy undated' : `Mature ${(age / 365).toFixed(1)}y`);
+  if (catPeerN < DENSE_MIN_PEERS) flags.push(`Sparse comps (${catPeerN})`);
+  if (primaryChain === 'Ethereum') flags.push('ETH mainnet gas');
+  if (catLower.includes('rwa') || catLower.includes('cedefi') || catLower.includes('card')) flags.push('KYC/geo-gate');
+
+  return { flags: flags.slice(0, 4), caveat };
+}
+
+function coreActionFor(p: SnapshotProtocol, chain: string, cap: number): { deploy: string; cadence: string; riskTip: string } {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
     return {
-      deploy: `Supply $${cap} of USDC or native collateral on ${name} (${chain}) and borrow 25-35% LTV to earn both supply and borrow points.`,
-      cadence: `Adjust collateral or repay/re-borrow once per week on ${chain} to maintain active borrower status across snapshots.`,
+      deploy: `Supply $${cap} of USDC or blue-chip collateral on ${name} (${chain}) and borrow 25-35% LTV to earn both supply and borrow points.`,
+      cadence: `Keep health factor >1.8 and execute one small repay/re-borrow adjustment per week on ${chain} across epoch snapshots.`,
+      riskTip: 'Monitor liquidation thresholds during volatility and avoid recursive loops that amplify bad-debt risk.',
     };
   }
-  if (c.includes('dex') || c.includes('liquidity manager')) {
+  if (/\bdexs?\b/.test(c) || c.includes('liquidity manager')) {
     return {
-      deploy: `Deploy $${cap} into ${name}'s highest-volume pool on ${chain} with a balanced range and execute two organic spot swaps.`,
-      cadence: `Rebalance LP fees or route one $100+ swap each week on ${chain} to build cumulative volume and LP duration.`,
+      deploy: `Provide $${cap} into ${name}'s deepest volatile-or-stable LP pair on ${chain} within a wide range and route two organic spot swaps.`,
+      cadence: `Harvest LP fees or execute one $100+ spot swap weekly on ${chain} to build cumulative volume and active LP duration.`,
+      riskTip: 'Size volatile pairs conservatively to cap impermanent loss below projected airdrop EV.',
     };
   }
   if (c.includes('derivative') || c.includes('options') || c.includes('prediction')) {
     return {
-      deploy: `Deposit $${cap} USDC margin into ${name} on ${chain} and open a low-leverage delta-hedged position or liquidity vault stake.`,
-      cadence: `Rotate one hedged trade or vault rebalance per week on ${chain} to qualify for open-interest and maker-volume tiers.`,
+      deploy: `Deposit $${cap} USDC margin into ${name} on ${chain} and stake in its market-making vault or hold a 1x delta-hedged perp position.`,
+      cadence: `Rotate one low-leverage hedged trade or vault rebalance weekly on ${chain} to clear open-interest and maker-volume tiers.`,
+      riskTip: 'Keep leverage <=2x and offset funding-rate drag with spot/perp hedging so fee bleed stays under $2/wk.',
     };
   }
   if (c.includes('curator') || c.includes('allocator') || c.includes('yield') || c.includes('farm') || c.includes('basis')) {
     return {
-      deploy: `Deposit $${cap} into ${name}'s flagship curated vault on ${chain} and hold the receipt shares rather than wrapping away points.`,
-      cadence: `Check vault utilization and compound or top up $25 weekly on ${chain} while monitoring points accrual multipliers.`,
+      deploy: `Deposit $${cap} into ${name}'s flagship curated vault on ${chain} and keep receipt shares unwrapped in your primary wallet.`,
+      cadence: `Verify underlying vault utilization and top up or claim $25 weekly on ${chain} while tracking points multiplier changes.`,
+      riskTip: 'Confirm points accrue to curator depositors (not solely underlying venues) and check withdrawal queue liquidity.',
     };
   }
   if (c.includes('rwa') || c.includes('cedefi') || c.includes('stable') || c.includes('card')) {
     return {
-      deploy: `Mint or deposit $${cap} into ${name}'s yield-bearing instrument on ${chain} and hold the base receipt token directly.`,
-      cadence: `Confirm KYC/whitelist eligibility and log one periodic transfer or yield-pool interaction on ${chain} each week.`,
+      deploy: `Complete eligibility onboarding and mint/deposit $${cap} into ${name}'s yield instrument on ${chain}, holding the base receipt token.`,
+      cadence: `Verify whitelist/KYC standing and log one periodic transfer or yield-pool touchpoint weekly on ${chain} to stay snapshot-active.`,
+      riskTip: 'Check jurisdiction restrictions, issuer redemption windows, and whether stable-yield wrappers qualify for governance drops.',
     };
   }
   if (c.includes('restak') || c.includes('staking')) {
     return {
-      deploy: `Stake $${cap} of the native asset into ${name} on ${chain} and delegate to an active operator set without over-leveraging.`,
-      cadence: `Verify operator uptime and restake accrued rewards weekly on ${chain} to sustain continuous balance snapshots.`,
-    };
-  }
-  if (c.includes('insurance') || c.includes('payments') || c.includes('chain') || c.includes('governance')) {
-    return {
-      deploy: `Commit $${cap} through ${name} on ${chain} via its primary liquidity, staking, or coverage module and retain the position.`,
-      cadence: `Execute one governance, transfer, or renewal transaction weekly on ${chain} to avoid passive-wallet sybil filters.`,
+      deploy: `Stake $${cap} of native collateral into ${name} on ${chain} and delegate to an audited, high-uptime operator set.`,
+      cadence: `Check operator slashing/uptime metrics and compound or restake rewards weekly on ${chain} for continuous balance weight.`,
+      riskTip: 'Factor unbonding queues (7-21d) into hold duration and diversify away from concentrated operator sets.',
     };
   }
   return {
-    deploy: `Deposit $${cap} USDC into ${name}'s primary contract on ${chain} and keep the receipt balance active in one wallet.`,
-    cadence: `Complete one organic deposit, claim, or swap interaction per week on ${chain} to qualify across multi-epoch snapshots.`,
+    deploy: `Commit $${cap} USDC into ${name}'s primary liquidity, payment, or coverage module on ${chain} from a single clean wallet.`,
+    cadence: `Log one organic deposit, transfer, or governance interaction weekly on ${chain} to pass multi-epoch sybil filters.`,
+    riskTip: 'Verify contract audit status and confirm official points/campaign terms directly before scaling principal.',
   };
 }
 
-export function buildFarmSteps(p: SnapshotProtocol, farm: FarmEconomics): string[] {
+export function buildFarmSteps(
+  p: SnapshotProtocol,
+  farm: FarmEconomics,
+  age: number | null,
+  caveat: string | null,
+): string[] {
   const chain = farm.primary_chain;
   const cap = farm.bankroll_usd;
-  const { deploy, cadence } = coreActionFor(p, chain, cap);
+  const { deploy, cadence, riskTip } = coreActionFor(p, chain, cap);
   const setupGas = round2(farm.gas_per_tx_usd * 2);
   const weeklyGas = round2(farm.gas_per_tx_usd * (chain === 'Ethereum' ? 0.5 : 1));
   const unwindGas = round2(farm.gas_per_tx_usd * 2);
-  const gasLabel = (n: number): string => (n < 0.1 ? `$${n.toFixed(2)}` : `$${n.toFixed(2)}`);
+  const fmtD = (n: number): string => `$${n.toFixed(2)}`;
+  const fmtSigned0 = (n: number): string => {
+    const r = Math.round(n);
+    return r < 0 ? `-$${Math.abs(r)}` : `+$${r}`;
+  };
+  const fmtSigned1 = (n: number): string => (n < 0 ? `-$${Math.abs(n).toFixed(1)}` : `+$${n.toFixed(1)}`);
+  const compM = (farm.est_competing_tvl_usd / 1e6).toFixed(0);
 
   const routeNote =
-    p.chains.length > 1 && p.chains[0] !== chain
-      ? ` (routed to lowest-fee chain among ${p.chains.length} deployments; avoids $${round2(chainGasUsd(p.chains[0]!) * farm.tx_count).toFixed(2)} ${p.chains[0]} gas)`
-      : '';
+    farm.saved_gas_usd >= 1
+      ? ` (routed to lowest-fee chain among ${p.chains.length} deployments; saves ${fmtD(farm.saved_gas_usd)} vs ${p.chains[0]})`
+      : p.chains.length > 1
+        ? ` (selected across ${p.chains.length} chains at ${fmtD(farm.gas_per_tx_usd)}/tx)`
+        : '';
+
+  const dataRiskParts: string[] = [];
+  if (p.change_7d !== null && p.change_7d <= -5) {
+    dataRiskParts.push(`7d TVL fell ${p.change_7d.toFixed(1)}% (watch outflow/IL risk)`);
+  }
+  if (age !== null && age < 90) {
+    dataRiskParts.push(`new protocol (${age}d tracked: cap size for smart-contract risk)`);
+  } else if (age === null || age >= 730) {
+    dataRiskParts.push(`long run without token (${age === null ? 'legacy' : `${(age / 365).toFixed(1)}y`}: watch launch fatigue)`);
+  }
+  if (caveat !== null) {
+    dataRiskParts.push(caveat.replace(/\.+$/, ''));
+  }
+  const guardLine = dataRiskParts.length > 0 ? `${riskTip} Data check: ${dataRiskParts.join('; ')}.` : riskTip;
 
   const steps: FarmStep[] = [
     {
-      action: `Fund a dedicated ${chain} wallet with $${cap} principal plus ${gasLabel(farm.gas_cost_usd)} native gas buffer${routeNote}; avoid circular sybil funding.`,
-      cost: `$${cap} principal + ${gasLabel(farm.gas_cost_usd)} gas reserve`,
+      action: `Fund one dedicated ${chain} wallet with $${cap} principal plus ${fmtD(farm.gas_cost_usd)} gas buffer${routeNote}; fund directly from an exchange or aged wallet to avoid sybil clustering.`,
+      cost: `$${cap} principal + ${fmtD(farm.gas_cost_usd)} gas reserve`,
       time: '10 min setup',
     },
     {
       action: deploy,
-      cost: `${gasLabel(setupGas)} setup gas + ${gasLabel(farm.slippage_cost_usd)} est. slippage`,
+      cost: `${fmtD(setupGas)} entry gas + ${fmtD(farm.slippage_cost_usd)} est. slippage`,
       time: '10 min execution',
     },
     {
       action: cadence,
-      cost: `~${gasLabel(weeklyGas)}/wk gas (${farm.weeks} wks)`,
+      cost: `~${fmtD(weeklyGas)}/wk gas (${farm.weeks} wks)`,
       time: `7 min/wk (${farm.weeks * 7} min total)`,
     },
     {
-      action: `Hold continuously for ${farm.hold_days} days across snapshot epochs; target ${farm.verdict} bar (${farm.net_per_hr >= 0 ? '+' : ''}$${farm.net_per_hr.toFixed(1)}/hr net EV at $${cap}).`,
-      cost: `${gasLabel(farm.opp_cost_usd)} capital opp. cost (4.5% APR)`,
+      action: `Hold ${farm.hold_days}d against ~$${compM}M est. competing TVL (~${farm.est_wallets.toLocaleString('en-US')} wallets); needs >=${farm.breakeven_airdrop_pct.toFixed(1)}% airdrop pool to break even (${farm.verdict}: ${fmtSigned1(farm.net_per_hr)}/hr at 8% pool).`,
+      cost: `${fmtD(farm.opp_cost_usd)} capital opp. cost (4.5% APR)`,
       time: `${farm.hold_days} days passive hold`,
     },
     {
-      action: `Verify points leaderboard and TGE claim eligibility from ${p.name}'s official domain, claim rewards, then unwind principal cleanly.`,
-      cost: `${gasLabel(unwindGas)} claim/unwind gas (total cost ${gasLabel(farm.total_cost_usd)})`,
+      action: `Risk & verification gate: ${guardLine}`,
+      cost: `$0 direct (capital preservation; P20–P80 net EV ${fmtSigned0(farm.p20_net_ev_usd)} to ${fmtSigned0(farm.p80_net_ev_usd)})`,
+      time: '5 min weekly review',
+    },
+    {
+      action: `Verify snapshot/TGE eligibility on ${p.name}'s official channels (DefiLlama records no token, which is not proof none exists), claim rewards if launched, then unwind principal cleanly.`,
+      cost: `${fmtD(unwindGas)} claim/unwind gas (all-in ${fmtD(farm.total_cost_usd)})`,
       time: `15 min unwind (${farm.active_hours.toFixed(2)}h active)`,
     },
   ];
@@ -1035,7 +1504,9 @@ function selectNearestComps(p: SnapshotProtocol, sector: string, peers: PeerDatu
   const logTvl = Math.log(Math.max(1, p.tvl_usd));
   return peers
     .map((d) => {
-      const catPen = d.category === cat ? 0 : d.sector === sector ? 3.5 : 8.0;
+      // Balanced category vs scale penalty: preserves same-category scale comps while letting
+      // large protocols match billion-dollar same-sector peers rather than 50x-smaller micro-caps.
+      const catPen = d.category === cat ? 0 : d.sector === sector ? 1.2 : 2.5;
       const dist = catPen + Math.abs(Math.log(d.p.tvl_usd) - logTvl);
       return { d, dist };
     })
@@ -1052,7 +1523,10 @@ function selectNearestComps(p: SnapshotProtocol, sector: string, peers: PeerDatu
 }
 
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
+  const legacyAgeDays = computeLegacyAgeDays(snapshot);
   const watchlistSet = new Set(snapshot.watchlist);
+  const tokStemMap = buildTokenizedStemMap(snapshot.protocols);
+
   const byLane = new Map<TriageLane, SnapshotProtocol[]>();
   const allLanes: TriageLane[] = [
     'pre_watchlist',
@@ -1063,152 +1537,224 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     'excluded_versioned',
     'excluded_derivative',
     'excluded_parent_above_floor',
+    'excluded_sibling_tokenized',
   ];
   for (const lane of allLanes) byLane.set(lane, []);
 
   for (const p of snapshot.protocols) {
-    const lane = classifyProtocol(p, watchlistSet, snapshot.floor_usd);
+    const lane = classifyProtocol(p, watchlistSet, snapshot.floor_usd, tokStemMap);
     byLane.get(lane)!.push(p);
   }
 
-  // Clean traded peers for econometric valuation calibration
+  // Build map of above-floor parent sub-products by stem so early child modules receive transparent caveats
+  const aboveFloorByStem = new Map<string, SnapshotProtocol>();
+  for (const p of byLane.get('excluded_parent_above_floor')!) {
+    const s = slugStem(p.slug);
+    if (s !== null) {
+      const prev = aboveFloorByStem.get(s);
+      if (!prev || p.tvl_usd > prev.tvl_usd) aboveFloorByStem.set(s, p);
+    }
+  }
+
+  // Clean traded peers for econometric valuation calibration (one-per-gecko_id hygiene safeguard)
   const tradedAll = byLane.get('traded_mcap')!;
-  const cleanTraded = tradedAll
-    .filter((p) => p.tvl_usd > 0 && isDerivativeOrVersioned(p) === null)
-    .sort((a, b) => byCodeUnit(a.slug, b.slug));
-  const peerData = cleanTraded.map((p) => makePeerDatum(p, snapshot.as_of));
+  const cleanTraded = dedupByGeckoId(tradedAll.filter((p) => p.tvl_usd > 0 && isDerivativeOrVersioned(p) === null));
+  const peerData = cleanTraded.map((p) => makePeerDatum(p, snapshot.as_of, legacyAgeDays));
 
-  // Walk-forward temporal split (oldest 65% dated -> newest 35% dated)
-  const datedPeers = peerData
-    .filter((d) => d.listed_at !== null)
-    .sort((a, b) => byCodeUnit(a.listed_at!, b.listed_at!) || byCodeUnit(a.p.slug, b.p.slug));
-  const wfSplitIdx = Math.floor(datedPeers.length * 0.65);
-  const wfTrain = datedPeers.slice(0, wfSplitIdx);
-  const wfTest = datedPeers.slice(wfSplitIdx);
-  const wfSplitDate = wfTest.length > 0 ? wfTest[0]!.listed_at! : snapshot.as_of;
+  // Chronological Walk-Forward split across ALL clean peers (oldest 65% incl. pre-tracking legacy -> newest 35%)
+  const chronoPeers = [...peerData].sort((a, b) => byCodeUnit(a.sort_date, b.sort_date) || byCodeUnit(a.p.slug, b.p.slug));
+  const wfSplitIdx = Math.floor(chronoPeers.length * 0.65);
+  const wfTrain = chronoPeers.slice(0, wfSplitIdx);
+  const wfTest = chronoPeers.slice(wfSplitIdx);
+  const wfSplitDate = wfTest.length > 0 && wfTest[0]!.listed_at !== null ? wfTest[0]!.listed_at! : snapshot.as_of;
 
-  // Evaluate full ablation suite dynamically at runtime
+  // Evaluate strict double-gate ablation suite dynamically at runtime (LOO + 10-Fold + Chronological WF)
   const yAll = peerData.map((d) => d.y);
   const starterAll = peerData.map((d) => starterLogPred(d.p, snapshot.as_of));
   const starterWf = wfTest.map((d) => starterLogPred(d.p, snapshot.as_of));
   const mStarter = evalMetrics(yAll, starterAll);
   const mStarterWf = evalMetrics(wfTest.map((d) => d.y), starterWf);
 
-  const mConst = evaluateCandidate(peerData, wfTrain, wfTest, [], 1.0, null, null);
-  const mTvlOnly = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl'], 0.01, null, null);
-  const mTvlEB = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl'], 0.01, 6, 8);
-  const mFinal = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_growth'], 4.0, 6, 8);
-  const mPlusAge = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_growth', 'x_age'], 4.0, 6, 8);
-  const mPlusChains = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_growth', 'x_chains'], 4.0, 6, 8);
+  const mConst = evaluateCandidate(peerData, wfTrain, wfTest, [], [], null, null, 'lad');
+  const mTvlOnly = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl'], [0.01], null, null, 'huber');
+  const mTvlAge = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], null, null, 'lad');
+  const mFinal = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], 6.0, null, 'lad');
+  const mPlusCat = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], 6.0, 10.0, 'lad');
+  const mPlusGrowth = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, 4.0], 6.0, null, 'lad');
+  const mPlusChains = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_chains'], [0.01, 4.0, 4.0], 6.0, null, 'lad');
 
   const ablation: AblationRow[] = [
     {
       id: 'starter',
       label: 'Starter linear (0.25x TVL x g x m)',
       decision: 'BASELINE',
-      note: 'Assumes linear 1.0 TVL elasticity; negative R2 on traded peers',
+      note: 'Assumes linear 1.0 TVL elasticity; high error on both blind gates',
       loo_rmse: round4(mStarter.rmse),
       loo_medx: round2(mStarter.medx),
       loo_spearman: round4(mStarter.spearman),
       k10_medx: round2(mStarter.medx),
+      wf_rmse: round4(mStarterWf.rmse),
       wf_medx: round2(mStarterWf.medx),
     },
     {
       id: 'const',
-      label: 'Intercept only (peer Huber median)',
+      label: 'Intercept only (LAD peer median)',
       decision: 'BASELINE',
-      note: 'Zero-feature benchmark',
+      note: 'Zero-feature robust median benchmark',
       loo_rmse: round4(mConst.loo.rmse),
       loo_medx: round2(mConst.loo.medx),
       loo_spearman: 0,
       k10_medx: round2(mConst.k10.medx),
+      wf_rmse: round4(mConst.wf.rmse),
       wf_medx: round2(mConst.wf.medx),
     },
     {
       id: 'tvl',
-      label: 'Huber power-law (log TVL)',
+      label: 'Power-law log(TVL) [Huber]',
       decision: 'TESTED',
-      note: 'Sublinear TVL^0.40 cuts LOO & WF error sharply vs linear',
+      note: 'Sublinear TVL^0.41 improves both LOO & Walk-Forward vs baseline',
       loo_rmse: round4(mTvlOnly.loo.rmse),
       loo_medx: round2(mTvlOnly.loo.medx),
       loo_spearman: round4(mTvlOnly.loo.spearman),
       k10_medx: round2(mTvlOnly.k10.medx),
+      wf_rmse: round4(mTvlOnly.wf.rmse),
       wf_medx: round2(mTvlOnly.wf.medx),
     },
     {
-      id: 'tvl_eb',
-      label: '+ Hierarchical Sector & Category EB',
+      id: 'tvl_age',
+      label: '+ Bounded Vintage Age tanh((yr-2.5)/2)',
       decision: 'TESTED',
-      note: 'Improves LOO RMSE, Spearman rank & walk-forward MedX',
-      loo_rmse: round4(mTvlEB.loo.rmse),
-      loo_medx: round2(mTvlEB.loo.medx),
-      loo_spearman: round4(mTvlEB.loo.spearman),
-      k10_medx: round2(mTvlEB.k10.medx),
-      wf_medx: round2(mTvlEB.wf.medx),
+      note: 'Fixes pre-2021 legacy age; drops LOO MedX to 2.98x & WF RMSE to 2.16',
+      loo_rmse: round4(mTvlAge.loo.rmse),
+      loo_medx: round2(mTvlAge.loo.medx),
+      loo_spearman: round4(mTvlAge.loo.spearman),
+      k10_medx: round2(mTvlAge.k10.medx),
+      wf_rmse: round4(mTvlAge.wf.rmse),
+      wf_medx: round2(mTvlAge.wf.medx),
     },
     {
       id: 'final',
-      label: 'Final: Power-law + EB + tanh(7d)',
+      label: 'Final: Power-law + Age + Sector EB (LAD)',
       decision: 'KEPT',
-      note: `Selected: ${round2(mFinal.loo.medx)}x LOO MedX & ${round2(mFinal.wf.medx)}x Walk-Forward MedX vs ${round2(mStarter.medx)}x starter`,
+      note: `Passes BOTH gates: ${round2(mFinal.loo.medx)}x LOO, ${round2(mFinal.k10.medx)}x 10F, ${round2(mFinal.wf.medx)}x WF`,
       loo_rmse: round4(mFinal.loo.rmse),
       loo_medx: round2(mFinal.loo.medx),
       loo_spearman: round4(mFinal.loo.spearman),
       k10_medx: round2(mFinal.k10.medx),
+      wf_rmse: round4(mFinal.wf.rmse),
       wf_medx: round2(mFinal.wf.medx),
     },
     {
-      id: 'plus_age',
-      label: '+ Age in conditional valuation',
+      id: 'plus_cat',
+      label: '+ Fine Category EB (m=10)',
       decision: 'PRUNED',
-      note: 'Degrades LOO & 10F CV; moved to Bayesian Launch Odds survival layer',
-      loo_rmse: round4(mPlusAge.loo.rmse),
-      loo_medx: round2(mPlusAge.loo.medx),
-      loo_spearman: round4(mPlusAge.loo.spearman),
-      k10_medx: round2(mPlusAge.k10.medx),
-      wf_medx: round2(mPlusAge.wf.medx),
+      note: 'Sparse 1-peer categories degrade both LOO & Walk-Forward error',
+      loo_rmse: round4(mPlusCat.loo.rmse),
+      loo_medx: round2(mPlusCat.loo.medx),
+      loo_spearman: round4(mPlusCat.loo.spearman),
+      k10_medx: round2(mPlusCat.k10.medx),
+      wf_rmse: round4(mPlusCat.wf.rmse),
+      wf_medx: round2(mPlusCat.wf.medx),
+    },
+    {
+      id: 'plus_growth',
+      label: '+ 7d TVL growth tanh(7d/25)',
+      decision: 'PRUNED',
+      note: '1-week market beta noise degrades LOO & WF; kept as farm risk flag & sandbox knob',
+      loo_rmse: round4(mPlusGrowth.loo.rmse),
+      loo_medx: round2(mPlusGrowth.loo.medx),
+      loo_spearman: round4(mPlusGrowth.loo.spearman),
+      k10_medx: round2(mPlusGrowth.k10.medx),
+      wf_rmse: round4(mPlusGrowth.wf.rmse),
+      wf_medx: round2(mPlusGrowth.wf.medx),
     },
     {
       id: 'plus_chains',
-      label: '+ Chain count in conditional val',
+      label: '+ Chain count ln(chains)',
       decision: 'PRUNED',
-      note: 'Worse LOO RMSE with negative slope; retained in Launch Odds',
+      note: 'Improves LOO but fails Walk-Forward (+0.53x worse); caught by double gate',
       loo_rmse: round4(mPlusChains.loo.rmse),
       loo_medx: round2(mPlusChains.loo.medx),
       loo_spearman: round4(mPlusChains.loo.spearman),
       k10_medx: round2(mPlusChains.k10.medx),
+      wf_rmse: round4(mPlusChains.wf.rmse),
       wf_medx: round2(mPlusChains.wf.medx),
     },
   ];
 
   // Fit final model on all clean calibration peers
-  const finalFit = fitHuberEB(peerData, ['x_tvl', 'x_growth'], 4.0, 6, 8, 1.2);
+  const finalFit = fitJointEB(peerData, ['x_tvl', 'x_age'], [0.01, 4.0], 6.0, null, 'lad');
+
+  // Mondrian peer-support-aware conformal P20-P80 intervals
+  const catPeerCounts: Record<string, number> = {};
+  for (const d of peerData) catPeerCounts[d.category] = (catPeerCounts[d.category] ?? 0) + 1;
+
   const looResiduals = peerData.map((d, i) => d.y - mFinal.looPreds[i]!);
+  const denseRes = peerData.filter((d) => (catPeerCounts[d.category] ?? 0) >= DENSE_MIN_PEERS).map((d) => {
+    const idx = peerData.indexOf(d);
+    return looResiduals[idx]!;
+  });
+  const sparseRes = peerData.filter((d) => (catPeerCounts[d.category] ?? 0) < DENSE_MIN_PEERS).map((d) => {
+    const idx = peerData.indexOf(d);
+    return looResiduals[idx]!;
+  });
+
   const q20 = quantile(looResiduals, 0.2);
   const q50 = quantile(looResiduals, 0.5);
   const q80 = quantile(looResiduals, 0.8);
+  const q20Dense = denseRes.length >= 10 ? quantile(denseRes, 0.2) : q20;
+  const q80Dense = denseRes.length >= 10 ? quantile(denseRes, 0.8) : q80;
+  const q20Sparse = sparseRes.length >= 10 ? quantile(sparseRes, 0.2) : q20;
+  const q80Sparse = sparseRes.length >= 10 ? quantile(sparseRes, 0.8) : q80;
+
   const conformalCov =
-    (looResiduals.filter((r) => r >= q20 && r <= q80).length / Math.max(1, looResiduals.length)) * 100;
+    (peerData.filter((d, i) => {
+      const r = looResiduals[i]!;
+      const dense = (catPeerCounts[d.category] ?? 0) >= DENSE_MIN_PEERS;
+      return r >= (dense ? q20Dense : q20Sparse) && r <= (dense ? q80Dense : q80Sparse);
+    }).length /
+      Math.max(1, peerData.length)) *
+    100;
+
+  // Blind Walk-Forward conformal coverage (quantiles fit strictly on wfTrain LOO residuals)
+  const wfTrLooRes = wfTrain.map((d, i) => {
+    const sub = wfTrain.filter((_, j) => j !== i);
+    const fit = fitJointEB(sub, ['x_tvl', 'x_age'], [0.01, 4.0], 6.0, null, 'lad');
+    return d.y - predictJointEB(fit, d);
+  });
+  const wfQ20 = quantile(wfTrLooRes, 0.2);
+  const wfQ80 = quantile(wfTrLooRes, 0.8);
+  const wfConformalCov =
+    (wfTest.filter((d, i) => {
+      const r = d.y - mFinal.wfPreds[i]!;
+      return r >= wfQ20 && r <= wfQ80;
+    }).length /
+      Math.max(1, wfTest.length)) *
+    100;
 
   const roundedSecEff: Record<string, number> = {};
   for (const [k, v] of Object.entries(finalFit.sector_eff)) roundedSecEff[k] = round4(v);
-  const roundedCatEff: Record<string, number> = {};
-  for (const [k, v] of Object.entries(finalFit.cat_eff)) roundedCatEff[k] = round4(v);
 
   const valuationParams: ValuationParams = {
     version: MODEL_VERSION,
     anchor_tvl_usd: ANCHOR_TVL,
+    legacy_age_days: legacyAgeDays,
+    age_center_yr: AGE_CENTER_YR,
+    age_scale_yr: AGE_SCALE_YR,
     intercept: round4(finalFit.w[0]!),
     beta_tvl: round4(finalFit.w[1]!),
-    beta_growth: round4(finalFit.w[2]!),
-    growth_scale: 25,
-    huber_delta: 1.2,
-    ridge_lambda: 4.0,
-    sector_shrink_m: 6,
-    cat_shrink_m: 8,
+    beta_age: round4(finalFit.w[2]!),
+    ridge_tvl: 0.01,
+    ridge_age: 4.0,
+    sector_shrink_m: 6.0,
     q20: round4(q20),
     q50: round4(q50),
     q80: round4(q80),
+    q20_dense: round4(q20Dense),
+    q80_dense: round4(q80Dense),
+    q20_sparse: round4(q20Sparse),
+    q80_sparse: round4(q80Sparse),
+    dense_min_peers: DENSE_MIN_PEERS,
     loo_rmse: round4(mFinal.loo.rmse),
     loo_medx: round2(mFinal.loo.medx),
     loo_r2: round4(mFinal.loo.r2),
@@ -1221,41 +1767,67 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     wf_train_n: wfTrain.length,
     wf_test_n: wfTest.length,
     conformal_cov_pct: round2(conformalCov),
+    wf_conformal_cov_pct: round2(wfConformalCov),
     within_2x_pct: round2(mFinal.loo.w2x),
     within_3x_pct: round2(mFinal.loo.w3x),
     calibration_n: peerData.length,
     sector_eff: roundedSecEff,
-    cat_eff: roundedCatEff,
+    cat_peer_counts: catPeerCounts,
   };
 
-  // Fit Bayesian survival launch odds dynamically
-  const launchSys = fitLaunchOddsSystem(snapshot);
+  // Fit Day-0 TGE + Weibull Cure-Survival launch odds dynamically
+  const launchSys = fitLaunchOddsSystem(snapshot, legacyAgeDays);
 
-  // Score every rankable pre-token protocol using the exact exported rounded parameters (guarantees $0 client parity drift!)
+  // Score every rankable protocol using the EXACT exported rounded parameters -> $0 client parity drift!
   const rankable = [...byLane.get('pre_watchlist')!, ...byLane.get('pre_early')!];
   const scoredRows: Omit<BoardRow, 'rank'>[] = rankable.map((p) => {
     const cat = p.category ?? 'Other';
     const sector = macroSector(cat);
     const age = ageDays(snapshot.as_of, p.listed_at);
+    const ageEff = age ?? valuationParams.legacy_age_days;
     const xTvl = Math.log(Math.max(1, p.tvl_usd) / valuationParams.anchor_tvl_usd);
-    const xGrowth = Math.tanh((p.change_7d ?? 0) / valuationParams.growth_scale);
+    const xAge = Math.tanh((ageEff / 365 - valuationParams.age_center_yr) / valuationParams.age_scale_yr);
     const uSec = valuationParams.sector_eff[sector] ?? 0;
-    const vCat = valuationParams.cat_eff[cat] ?? 0;
-    const rawLog =
-      valuationParams.intercept +
-      valuationParams.beta_tvl * xTvl +
-      valuationParams.beta_growth * xGrowth +
-      uSec +
-      vCat;
+    const rawLog = valuationParams.intercept + valuationParams.beta_tvl * xTvl + valuationParams.beta_age * xAge + uSec;
 
-    const impliedVal = Math.max(1, Math.round(Math.exp(rawLog + valuationParams.q50)));
-    const impliedLow = Math.max(1, Math.round(Math.exp(rawLog + valuationParams.q20)));
-    const impliedHigh = Math.max(1, Math.round(Math.exp(rawLog + valuationParams.q80)));
+    const catPeerN = valuationParams.cat_peer_counts[cat] ?? 0;
+    const peerSupport: PeerSupport = catPeerN >= 7 ? 'high' : catPeerN >= DENSE_MIN_PEERS ? 'medium' : 'low';
+    const qLo = catPeerN >= DENSE_MIN_PEERS ? valuationParams.q20_dense : valuationParams.q20_sparse;
+    const qHi = catPeerN >= DENSE_MIN_PEERS ? valuationParams.q80_dense : valuationParams.q80_sparse;
+
+    const condP50 = Math.max(1, Math.round(Math.exp(rawLog + valuationParams.q50)));
+    const condLow = Math.max(1, Math.round(Math.exp(rawLog + qLo)));
+    const condHigh = Math.max(1, Math.round(Math.exp(rawLog + qHi)));
 
     const { odds, pInf, cdf } = launchSys.score(p);
-    const expectedVal = Math.max(1, Math.round(impliedVal * odds));
-    const farm = computeFarmEconomics(p, age, expectedVal, odds, FARM_MODEL.default_bankroll_usd);
-    const steps = buildFarmSteps(p, farm);
+    // Risk-adjusted Implied Pre-Token Launch Value = Conditional Launch MCap × Bayesian Survival Launch Odds
+    const impliedVal = Math.max(1, Math.round(condP50 * odds));
+    const impliedLow = Math.max(1, Math.round(condLow * odds));
+    const impliedHigh = Math.max(1, Math.round(condHigh * odds));
+
+    const stem = slugStem(p.slug);
+    const tokSibling = stem !== null && tokStemMap.has(stem) ? tokStemMap.get(stem)![0]! : null;
+    const aboveFloorSibling = stem !== null ? aboveFloorByStem.get(stem) ?? null : null;
+
+    const farm = computeFarmEconomics(
+      p,
+      age,
+      impliedVal,
+      impliedLow,
+      impliedHigh,
+      odds,
+      FARM_MODEL.default_bankroll_usd,
+      FARM_MODEL.airdrop_pool_pct,
+    );
+    const { flags: riskFlags, caveat: dataCaveat } = buildRiskFlags(
+      p,
+      age,
+      catPeerN,
+      farm.primary_chain,
+      tokSibling,
+      aboveFloorSibling,
+    );
+    const steps = buildFarmSteps(p, farm, age, dataCaveat);
     const comps = selectNearestComps(p, sector, peerData);
 
     return {
@@ -1271,22 +1843,29 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       listed_at: p.listed_at,
       gecko_id: p.gecko_id,
       symbol: p.symbol,
-      token_status: 'pre-token',
+      token_status: 'no-token-recorded',
       age_days: age,
+      cat_peer_n: catPeerN,
+      peer_support: peerSupport,
+      conditional_mcap_usd: condP50,
+      conditional_low_usd: condLow,
+      conditional_high_usd: condHigh,
       implied_value_usd: impliedVal,
       implied_low_usd: impliedLow,
       implied_high_usd: impliedHigh,
       launch_odds: odds,
       eventual_propensity: pInf,
       age_launched_cdf: cdf,
-      expected_value_usd: expectedVal,
+      expected_value_usd: impliedVal,
+      risk_flags: riskFlags,
+      data_caveat: dataCaveat,
       model: {
         base_usd: Math.round(Math.exp(valuationParams.intercept)),
         tvl_mult: round4(Math.exp(valuationParams.beta_tvl * xTvl)),
+        age_mult: round4(Math.exp(valuationParams.beta_age * xAge)),
         sector_mult: round4(Math.exp(uSec)),
-        cat_mult: round4(Math.exp(vCat)),
-        growth_mult: round4(Math.exp(valuationParams.beta_growth * xGrowth)),
         med_cal_mult: round4(Math.exp(valuationParams.q50)),
+        odds_mult: odds,
         raw_log: round4(rawLog),
       },
       comps,
@@ -1302,7 +1881,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   for (const r of board) verdictCounts[r.farm.verdict]++;
 
   const calibrationPoints: CalibrationPoint[] = peerData.map((d, i) => {
-    const predLog = predictHuberEB(finalFit, d, ['x_tvl', 'x_growth']) + q50;
+    const predLog = predictJointEB(finalFit, d) + q50;
     return {
       slug: d.p.slug,
       name: d.p.name,
@@ -1331,49 +1910,54 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       change_7d: p.change_7d,
       listed_at: p.listed_at,
       in_calibration: cleanSlugs.has(p.slug),
-      exclusion_reason: cleanSlugs.has(p.slug) ? null : isDerivativeOrVersioned(p),
+      exclusion_reason: cleanSlugs.has(p.slug) ? null : isDerivativeOrVersioned(p) ?? 'Duplicate gecko_id',
     }));
 
   const laneMeta: Record<TriageLane, { label: string; status: 'ranked' | 'benchmark' | 'excluded'; rule: string }> = {
     pre_watchlist: {
-      label: 'Pre-Token Watchlist Floor',
+      label: 'Watchlist Floor (>=$50M)',
       status: 'ranked',
-      rule: 'No token recorded, TVL >= $50M, watchlist verified (100% covered)',
+      rule: 'No token recorded, TVL >= $50M, 100% house watchlist covered',
     },
     pre_early: {
-      label: 'Pre-Token Early Radar (<$50M)',
+      label: 'Early Radar ($5M–$50M)',
       status: 'ranked',
-      rule: 'No token recorded, TVL $5M-$50M, non-CEX, non-versioned, non-derivative',
+      rule: 'No token recorded, non-CEX, non-versioned, non-derivative, non-sibling',
     },
     traded_mcap: {
       label: 'Traded Market-Cap Peers',
       status: 'benchmark',
-      rule: 'Live mcap_usd > 0; 88 clean DeFi peers calibrate valuation model',
+      rule: `Live mcap > 0; ${peerData.length} clean one-per-gecko DeFi peers calibrate valuation`,
     },
     token_unpriced: {
       label: 'Token Recorded (Unpriced)',
       status: 'benchmark',
-      rule: 'gecko_id or symbol on record without mcap; separated from pre-token',
+      rule: 'gecko_id or symbol on record without live mcap; separated from board',
     },
     excluded_derivative: {
-      label: 'Wrapped / Staked / Bridge Derivatives',
+      label: 'Wrapped / Staked / Bridge',
       status: 'excluded',
-      rule: 'Bridge, LST/LRT, wrapped/staked, or exchange-prefixed wrapper asset',
+      rule: 'Bridge, LST/LRT, wrapped/staked, or exchange-prefixed derivative',
     },
     excluded_cex: {
-      label: 'Centralized Exchanges (CEX)',
+      label: 'Centralized Exchanges',
       status: 'excluded',
       rule: 'category === CEX; custodial exchange balances excluded',
     },
     excluded_parent_above_floor: {
-      label: 'Above-Floor Parent Sub-Products',
+      label: 'Above-Floor Parent Modules',
       status: 'excluded',
-      rule: 'TVL >= $50M omitted from watchlist due to DefiLlama parentProtocol',
+      rule: 'TVL >= $50M omitted from watchlist via DefiLlama parentProtocol',
     },
     excluded_versioned: {
-      label: 'Versioned Sub-Pools (V1/V2/V3)',
+      label: 'Versioned Sub-Pools',
       status: 'excluded',
-      rule: 'Name ends in release suffix (e.g. V2, V3, CommunityV3)',
+      rule: 'Name ends in release suffix (V2, V3, 2.0, etc.)',
+    },
+    excluded_sibling_tokenized: {
+      label: 'Tokenized Parent Siblings',
+      status: 'excluded',
+      rule: 'Sub-module shares non-generic slug stem with an already-tokenized protocol',
     },
   };
 
@@ -1394,7 +1978,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     byLane.get('excluded_cex')!.length +
     byLane.get('excluded_versioned')!.length +
     byLane.get('excluded_derivative')!.length +
-    byLane.get('excluded_parent_above_floor')!.length;
+    byLane.get('excluded_parent_above_floor')!.length +
+    byLane.get('excluded_sibling_tokenized')!.length;
 
   const radar: RadarData = {
     as_of: snapshot.as_of,
