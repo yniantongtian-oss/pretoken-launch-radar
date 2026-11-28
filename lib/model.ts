@@ -79,6 +79,7 @@ export interface FarmEconomics {
   p80_net_per_hr: number;
   breakeven_airdrop_pct: number;
   farm_bar_airdrop_pct: number;
+  farm_gate_note: string | null;
   verdict: Verdict;
 }
 
@@ -296,6 +297,8 @@ export interface FarmModelParams {
   farm_min_hr: number;
   farm_min_odds: number;
   farm_min_net: number;
+  max_outflow_7d_pct: number;
+  block_caveat_farm: boolean;
   watch_min_odds: number;
 }
 
@@ -375,6 +378,8 @@ export const FARM_MODEL: FarmModelParams = {
   farm_min_hr: 12,
   farm_min_odds: 0.35,
   farm_min_net: 15,
+  max_outflow_7d_pct: -10,
+  block_caveat_farm: true,
   watch_min_odds: 0.22,
 };
 
@@ -1263,6 +1268,7 @@ export function computeFarmEconomics(
   launchOdds: number,
   bankrollUsd: number = FARM_MODEL.default_bankroll_usd,
   airdropPoolPct: number = FARM_MODEL.airdrop_pool_pct,
+  hasCaveat: boolean = false,
 ): FarmEconomics {
   const { chain: primaryChain, gas: gasPerTx, savedVsFirst } = selectOptimalChain(p.chains);
   const holdDays = age !== null && age < 180 ? 60 : age !== null && age < 365 ? 45 : 30;
@@ -1300,8 +1306,19 @@ export function computeFarmEconomics(
   const farmNeedNet = Math.max(FARM_MODEL.farm_min_net, FARM_MODEL.farm_min_hr * activeHours);
   const farmBarPct = grossPer1Pct > 1e-6 ? round2(Math.min(99.9, (totalCost + farmNeedNet) / grossPer1Pct)) : 99.9;
 
+  const meetsFarmMath =
+    netPerHr >= FARM_MODEL.farm_min_hr && launchOdds >= FARM_MODEL.farm_min_odds && netEv >= FARM_MODEL.farm_min_net;
+  const severeOutflow = p.change_7d !== null && p.change_7d <= FARM_MODEL.max_outflow_7d_pct;
+  const caveatBlocked = FARM_MODEL.block_caveat_farm && hasCaveat;
+  const farmGateNote: string | null =
+    meetsFarmMath && (caveatBlocked || severeOutflow)
+      ? caveatBlocked
+        ? 'Capped at WATCH: parent/sibling token caveat'
+        : `Capped at WATCH: 7d outflow ${p.change_7d!.toFixed(1)}% <= ${FARM_MODEL.max_outflow_7d_pct}%`
+      : null;
+
   const verdict: Verdict =
-    netPerHr >= FARM_MODEL.farm_min_hr && launchOdds >= FARM_MODEL.farm_min_odds && netEv >= FARM_MODEL.farm_min_net
+    meetsFarmMath && !caveatBlocked && !severeOutflow
       ? 'FARM'
       : netPerHr >= 0 && launchOdds >= FARM_MODEL.watch_min_odds
         ? 'WATCH'
@@ -1331,6 +1348,7 @@ export function computeFarmEconomics(
     p80_net_per_hr: p80NetHr,
     breakeven_airdrop_pct: breakevenPct,
     farm_bar_airdrop_pct: farmBarPct,
+    farm_gate_note: farmGateNote,
     verdict,
   };
 }
@@ -1476,7 +1494,7 @@ export function buildFarmSteps(
       time: `7 min/wk (${farm.weeks * 7} min total)`,
     },
     {
-      action: `Hold ${farm.hold_days}d against ~$${compM}M est. competing TVL (~${farm.est_wallets.toLocaleString('en-US')} wallets); needs >=${farm.breakeven_airdrop_pct.toFixed(1)}% airdrop pool to break even (${farm.verdict}: ${fmtSigned1(farm.net_per_hr)}/hr at 8% pool).`,
+      action: `Hold ${farm.hold_days}d against ~$${compM}M est. competing TVL (~${farm.est_wallets.toLocaleString('en-US')} wallets); needs >=${farm.breakeven_airdrop_pct.toFixed(1)}% airdrop pool to break even (${farm.verdict}: ${fmtSigned1(farm.net_per_hr)}/hr at 8% pool${farm.farm_gate_note ? `; ${farm.farm_gate_note}` : ''}).`,
       cost: `${fmtD(farm.opp_cost_usd)} capital opp. cost (4.5% APR)`,
       time: `${farm.hold_days} days passive hold`,
     },
@@ -1504,13 +1522,14 @@ function selectNearestComps(p: SnapshotProtocol, sector: string, peers: PeerDatu
   const logTvl = Math.log(Math.max(1, p.tvl_usd));
   return peers
     .map((d) => {
-      // Balanced category vs scale penalty: preserves same-category scale comps while letting
-      // large protocols match billion-dollar same-sector peers rather than 50x-smaller micro-caps.
-      const catPen = d.category === cat ? 0 : d.sector === sector ? 1.2 : 2.5;
-      const dist = catPen + Math.abs(Math.log(d.p.tvl_usd) - logTvl);
-      return { d, dist };
+      // Strict category-first tiering: same-category traded peers ALWAYS rank ahead of
+      // same-sector peers, which ALWAYS rank ahead of cross-sector peers; within each tier,
+      // rank by closest log-TVL scale.
+      const tier = d.category === cat ? 0 : d.sector === sector ? 1 : 2;
+      const dist = Math.abs(Math.log(d.p.tvl_usd) - logTvl);
+      return { d, tier, dist };
     })
-    .sort((a, b) => a.dist - b.dist || byCodeUnit(a.d.p.slug, b.d.p.slug))
+    .sort((a, b) => a.tier - b.tier || a.dist - b.dist || byCodeUnit(a.d.p.slug, b.d.p.slug))
     .slice(0, 3)
     .map(({ d }) => ({
       slug: d.p.slug,
@@ -1578,10 +1597,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const mConst = evaluateCandidate(peerData, wfTrain, wfTest, [], [], null, null, 'lad');
   const mTvlOnly = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl'], [0.01], null, null, 'huber');
   const mTvlAge = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], null, null, 'lad');
-  const mFinal = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], 6.0, null, 'lad');
-  const mPlusCat = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], 6.0, 10.0, 'lad');
-  const mPlusGrowth = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, 4.0], 6.0, null, 'lad');
-  const mPlusChains = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_chains'], [0.01, 4.0, 4.0], 6.0, null, 'lad');
+  const mFinal = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], 8.0, null, 'lad');
+  const mPlusCat = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], 8.0, 10.0, 'lad');
+  const mPlusGrowth = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, 4.0], 8.0, null, 'lad');
+  const mPlusChains = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_chains'], [0.01, 4.0, 4.0], 8.0, null, 'lad');
 
   const ablation: AblationRow[] = [
     {
@@ -1660,7 +1679,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       id: 'plus_growth',
       label: '+ 7d TVL growth tanh(7d/25)',
       decision: 'PRUNED',
-      note: '1-week market beta noise degrades LOO & WF; kept as farm risk flag & sandbox knob',
+      note: '1-week beta noise degrades LOO & WF; active in FARM -10% outflow risk gate & sandbox',
       loo_rmse: round4(mPlusGrowth.loo.rmse),
       loo_medx: round2(mPlusGrowth.loo.medx),
       loo_spearman: round4(mPlusGrowth.loo.spearman),
@@ -1672,7 +1691,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       id: 'plus_chains',
       label: '+ Chain count ln(chains)',
       decision: 'PRUNED',
-      note: 'Improves LOO but fails Walk-Forward (+0.53x worse); caught by double gate',
+      note: `Improves LOO but fails Walk-Forward (+${round2(mPlusChains.wf.medx - mFinal.wf.medx)}x worse); caught by double gate`,
       loo_rmse: round4(mPlusChains.loo.rmse),
       loo_medx: round2(mPlusChains.loo.medx),
       loo_spearman: round4(mPlusChains.loo.spearman),
@@ -1683,7 +1702,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   ];
 
   // Fit final model on all clean calibration peers
-  const finalFit = fitJointEB(peerData, ['x_tvl', 'x_age'], [0.01, 4.0], 6.0, null, 'lad');
+  const finalFit = fitJointEB(peerData, ['x_tvl', 'x_age'], [0.01, 4.0], 8.0, null, 'lad');
 
   // Mondrian peer-support-aware conformal P20-P80 intervals
   const catPeerCounts: Record<string, number> = {};
@@ -1719,7 +1738,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   // Blind Walk-Forward conformal coverage (quantiles fit strictly on wfTrain LOO residuals)
   const wfTrLooRes = wfTrain.map((d, i) => {
     const sub = wfTrain.filter((_, j) => j !== i);
-    const fit = fitJointEB(sub, ['x_tvl', 'x_age'], [0.01, 4.0], 6.0, null, 'lad');
+    const fit = fitJointEB(sub, ['x_tvl', 'x_age'], [0.01, 4.0], 8.0, null, 'lad');
     return d.y - predictJointEB(fit, d);
   });
   const wfQ20 = quantile(wfTrLooRes, 0.2);
@@ -1746,7 +1765,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     beta_age: round4(finalFit.w[2]!),
     ridge_tvl: 0.01,
     ridge_age: 4.0,
-    sector_shrink_m: 6.0,
+    sector_shrink_m: 8.0,
     q20: round4(q20),
     q50: round4(q50),
     q80: round4(q80),
@@ -1808,6 +1827,15 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const stem = slugStem(p.slug);
     const tokSibling = stem !== null && tokStemMap.has(stem) ? tokStemMap.get(stem)![0]! : null;
     const aboveFloorSibling = stem !== null ? aboveFloorByStem.get(stem) ?? null : null;
+    const { chain: optChain } = selectOptimalChain(p.chains);
+    const { flags: riskFlags, caveat: dataCaveat } = buildRiskFlags(
+      p,
+      age,
+      catPeerN,
+      optChain,
+      tokSibling,
+      aboveFloorSibling,
+    );
 
     const farm = computeFarmEconomics(
       p,
@@ -1818,14 +1846,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds,
       FARM_MODEL.default_bankroll_usd,
       FARM_MODEL.airdrop_pool_pct,
-    );
-    const { flags: riskFlags, caveat: dataCaveat } = buildRiskFlags(
-      p,
-      age,
-      catPeerN,
-      farm.primary_chain,
-      tokSibling,
-      aboveFloorSibling,
+      dataCaveat !== null,
     );
     const steps = buildFarmSteps(p, farm, age, dataCaveat);
     const comps = selectNearestComps(p, sector, peerData);
