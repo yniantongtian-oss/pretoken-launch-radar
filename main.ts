@@ -1,9 +1,9 @@
 // Peer-calibrated pre-token launch radar entrypoint (Node 22, standard library only).
 //
 // Reads /input/snapshot.json (or --input <file|dir>), fits the double-gate Joint LAD power-law +
-// bounded vintage age + Sector EB valuation model and Day-0 TGE Weibull Cure-Survival launch-odds
-// model at runtime, writes /output/board.json and /output/data.js, copies dashboard/ and
-// screenshots/ to /output, and writes /output/dossier.json byte-for-byte via vendor/makefun-board.ts.
+// bounded vintage age + L2-shrunk 7d log-return + Sector EB valuation model and Day-0 TGE Weibull
+// Cure-Survival launch-odds model at runtime, writes /output/board.json and /output/data.js, copies
+// dashboard/ and screenshots/ to /output, and writes /output/dossier.json byte-for-byte via vendor/makefun-board.ts.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

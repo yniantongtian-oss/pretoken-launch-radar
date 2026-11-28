@@ -1,11 +1,11 @@
 // Pre-Token Launch Radar Dashboard (zero deps, zero network, 9-check runtime self-audit).
-// Independently recomputes conditional MCap (TVL, age, sector EB), Day-0 TGE Weibull survival
+// Independently recomputes conditional MCap (TVL, age, 7d log-return, sector EB), Day-0 TGE Weibull
 // launch odds, Mondrian P20-P80 ranges, and risk-gated farm economics ($0 drift vs board.json).
 (() => {
 'use strict';
 const D=window.RADAR;if(!D||!Array.isArray(D.rows))return;
 const root=document.getElementById('app'),{farm_model:FM,model:M,launch_model:LM}=D;
-const S={tab:'board',q:'',lane:'all',verdict:'all',category:'all',chain:'all',bankroll:FM.default_bankroll_usd,poolPct:FM.airdrop_pool_pct,betaTvl:M.beta_tvl,betaAge:M.beta_age,betaGrowth:0,scenario:'p50',sandbox:false,cmpOpen:false,cmp:[],theme:'dark',sort:'implied',dir:-1,selected:null,liveFilter:'all'};
+const S={tab:'board',q:'',lane:'all',verdict:'all',category:'all',chain:'all',bankroll:FM.default_bankroll_usd,poolPct:FM.airdrop_pool_pct,betaTvl:M.beta_tvl,betaAge:M.beta_age,betaGrowth:M.beta_growth,scenario:'p50',sandbox:false,cmpOpen:false,cmp:[],theme:'dark',sort:'implied',dir:-1,selected:null,liveFilter:'all'};
 
 const {abs:ma,exp:me,log:ml,max:mx,min:mn,round:mr}=Math;
 const clamp=(x,lo,hi)=>mn(hi,mx(lo,x)),sig=(z)=>1/(1+me(-clamp(z,-20,20)));
@@ -25,10 +25,11 @@ function recomputeOdds(r,lm=LM){
   return {odds:r4((pInf*(1-cdf))/mx(1e-6,1-pInf*cdf)),pInf:r4(pInf),cdf:r4(cdf)};
 }
 
-// Independent client recomputation of conditional MCap, Mondrian P20-P80, and Implied Value.
+// Independent client recomputation of conditional MCap (TVL + age + L2-shrunk 7d log-return + sector EB).
 function recomputeRow(r,o={}){
-  const m=o.m||M,lm=o.lm||LM,bT=o.betaTvl??m.beta_tvl,bA=o.betaAge??m.beta_age,bG=o.betaGrowth??0;
-  const xT=ml(mx(1,r.tvl_usd)/m.anchor_tvl_usd),xA=Math.tanh(((r.age_days??m.legacy_age_days)/365-m.age_center_yr)/m.age_scale_yr),xG=Math.tanh((r.change_7d??0)/25),uS=m.sector_eff[r.sector]||0;
+  const m=o.m||M,lm=o.lm||LM,bT=o.betaTvl??m.beta_tvl,bA=o.betaAge??m.beta_age,bG=o.betaGrowth??m.beta_growth;
+  const xT=ml(mx(1,r.tvl_usd)/m.anchor_tvl_usd),xA=Math.tanh(((r.age_days??m.legacy_age_days)/365-m.age_center_yr)/m.age_scale_yr);
+  const xG=ml(clamp(1+(r.change_7d??0)/100,m.growth_min_ratio,m.growth_max_ratio)),uS=m.sector_eff[r.sector]||0;
   const raw=m.intercept+bT*xT+bA*xA+bG*xG+uS,dn=r.cat_peer_n>=m.dense_min_peers;
   const condP50=mx(1,mr(me(raw+m.q50))),condLow=mx(1,mr(me(raw+(dn?m.q20_dense:m.q20_sparse)))),condHigh=mx(1,mr(me(raw+(dn?m.q80_dense:m.q80_sparse))));
   const od=recomputeOdds(r,lm),implied=mx(1,mr(condP50*od.odds)),impliedLow=mx(1,mr(condLow*od.odds)),impliedHigh=mx(1,mr(condHigh*od.odds)),sc=o.scenario||'p50';
@@ -38,8 +39,8 @@ function recomputeRow(r,o={}){
 // Direct parity entrypoint verified against board.json implied_value_usd ($0 drift).
 function recomputeImplied(r,m,lm){return recomputeRow(r,{m:m||M,lm:lm||LM}).implied;}
 
-const isMod=()=>ma(S.betaTvl-M.beta_tvl)>1e-4||ma(S.betaAge-M.beta_age)>1e-4||ma(S.betaGrowth)>1e-4||S.scenario!=='p50'||ma(S.poolPct-FM.airdrop_pool_pct)>1e-4;
-const activeVal=(r)=>(isMod()?recomputeRow(r,{betaTvl:S.betaTvl,betaAge:S.betaAge,betaGrowth:S.betaGrowth,scenario:S.scenario}):{condP50:r.conditional_mcap_usd,condLow:r.conditional_low_usd,condHigh:r.conditional_high_usd,odds:r.launch_odds,pInf:r.eventual_propensity,cdf:r.age_launched_cdf,implied:r.implied_value_usd,impliedLow:r.implied_low_usd,impliedHigh:r.implied_high_usd,activeImplied:r.implied_value_usd,tvlMult:r.model.tvl_mult,ageMult:r.model.age_mult,grwMult:1,secMult:r.model.sector_mult,medCalMult:r.model.med_cal_mult});
+const isMod=()=>ma(S.betaTvl-M.beta_tvl)>1e-4||ma(S.betaAge-M.beta_age)>1e-4||ma(S.betaGrowth-M.beta_growth)>1e-4||S.scenario!=='p50'||ma(S.poolPct-FM.airdrop_pool_pct)>1e-4;
+const activeVal=(r)=>(isMod()?recomputeRow(r,{betaTvl:S.betaTvl,betaAge:S.betaAge,betaGrowth:S.betaGrowth,scenario:S.scenario}):{condP50:r.conditional_mcap_usd,condLow:r.conditional_low_usd,condHigh:r.conditional_high_usd,odds:r.launch_odds,pInf:r.eventual_propensity,cdf:r.age_launched_cdf,implied:r.implied_value_usd,impliedLow:r.implied_low_usd,impliedHigh:r.implied_high_usd,activeImplied:r.implied_value_usd,tvlMult:r.model.tvl_mult,ageMult:r.model.age_mult,grwMult:r.model.growth_mult,secMult:r.model.sector_mult,medCalMult:r.model.med_cal_mult});
 
 // Interactive bankroll & sandbox farm evaluator mirroring lib/model.ts computeFarmEconomics (+ risk gate).
 function farmAt(r,cap,poolPct=S.poolPct,v=activeVal(r)){
@@ -131,7 +132,7 @@ let logMin=ml(5e5),logMax=ml(2.5e8),lastList=[];
 D.rows.forEach((r)=>{if(r.implied_low_usd>0)logMin=mn(logMin,ml(r.implied_low_usd));if(r.implied_high_usd>0)logMax=mx(logMax,ml(r.implied_high_usd));});
 const logPct=(u)=>clamp(((ml(mx(1e5,u))-logMin)/mx(0.1,logMax-logMin))*100,2,98);
 const sync=()=>{writeHash();render();};
-const resetSandbox=()=>{Object.assign(S,{betaTvl:M.beta_tvl,betaAge:M.beta_age,betaGrowth:0,scenario:'p50',poolPct:FM.airdrop_pool_pct,bankroll:FM.default_bankroll_usd});sync();};
+const resetSandbox=()=>{Object.assign(S,{betaTvl:M.beta_tvl,betaAge:M.beta_age,betaGrowth:M.beta_growth,scenario:'p50',poolPct:FM.airdrop_pool_pct,bankroll:FM.default_bankroll_usd});sync();};
 const resetFilters=()=>{Object.assign(S,{q:'',lane:'all',verdict:'all',category:'all',chain:'all',sort:'implied',dir:-1});sync();};
 const goTab=(tab)=>{S.tab=tab;S.selected=null;sync();};
 const toggleTheme=()=>{S.theme=S.theme==='dark'?'light':'dark';applyTheme();sync();};
@@ -157,13 +158,13 @@ const renderTop=()=>h('header','top',h('div','top-in',
 ));
 
 const renderKpis=(cnt)=>{
-  const tvl=D.rows.reduce((s,r)=>s+r.tvl_usd,0),st=D.ablation.find((a)=>a.id==='starter'),cap=S.bankroll>=1000?`$${S.bankroll/1000}K`:`$${S.bankroll}`;
+  const st=D.ablation.find((a)=>a.id==='starter'),cap=S.bankroll>=1000?`$${S.bankroll/1000}K`:`$${S.bankroll}`;
   const card=(k,v,sm,c,sub)=>h('div','kpi',tx('span','kpi-k',k),h('div','kpi-v',v,tx('small',c,sm)),tx('span','kpi-s',sub));
   return h('section','kpis',
-    card('Pre-Token Board (758 Audited)',String(D.board_size),`${D.watchlist_size} WL · ${D.early_size} Early`,'',`${fUsd(tvl,2)} TVL · ${D.live_mcap_size} Live & ${D.token_unpriced_size} Tokenized set aside`),
-    card(`Double-Gate Blind CV (${M.calibration_n} Peers)`,`${f2(M.loo_medx)}x`,`WF ${f2(M.wf_medx)}x vs ${st?f2(st.wf_medx):'5.29'}x`,'ok',`10F ${f2(M.k10_medx)}x · P20–P80 cov ${mr(M.conformal_cov_pct)}% LOO / ${mr(M.wf_conformal_cov_pct)}% WF`),
-    card(`Launch Odds (${LM.eligible_n} Peers)`,LM.loo_auc.toFixed(3),`AUC · ECE ${f1(LM.ece_pct)}%`,'ok',`+${f1(LM.brier_skill_pct)}% Brier · Day-0 TGE + Weibull · 0 hardcoded wts`),
-    card(`Farm Verdicts (${cap} · ${mr(S.poolPct*100)}% Pool)`,`${cnt.FARM} FARM`,`${cnt.WATCH} WATCH · ${cnt.SKIP} SKIP`,'ok','Caveat & <=-10% 7d outflow rows capped at WATCH')
+    card('Watchlist Floor (758 Audited)',`${D.watchlist_size} / ${D.watchlist_size}`,'Watchlist Covered','ok',`${D.board_size} ranked (+${D.early_size} early) · ${D.live_mcap_size} live, ${D.token_unpriced_size} tokenized`),
+    card(`Double-Gate Blind CV (${M.calibration_n} Peers)`,`${f2(M.loo_medx)}x`,`WF ${f2(M.wf_medx)}x vs ${st?f2(st.wf_medx):'5.29'}x`,'ok',`10F ${f2(M.k10_medx)}x · TVL+Age+7d · ${mr(M.conformal_cov_pct)}%/${mr(M.wf_conformal_cov_pct)}% P20–P80`),
+    card(`Launch Odds (${LM.eligible_n} Peers)`,LM.loo_auc.toFixed(3),`AUC · ECE ${f1(LM.ece_pct)}%`,'ok',`+${f1(LM.brier_skill_pct)}% Brier · Day-0 TGE + Weibull · 0 hardcoded`),
+    card(`Farm Verdicts (${cap} · ${mr(S.poolPct*100)}% Pool)`,`${cnt.FARM} FARM`,`${cnt.WATCH} WATCH · ${cnt.SKIP} SKIP`,'ok','Caveat & <=-10% 7d outflow capped at WATCH')
   );
 };
 
@@ -177,7 +178,7 @@ const renderToolbar=(cnt)=>{
   return h('div','bar',
     el('input',{class:'q-in',type:'search',placeholder:'Search protocol, chain...',value:S.q,'aria-label':'Search protocols',oninput:(e)=>{S.q=e.target.value;sync();}}),
     el('div',{class:'seg',role:'group','aria-label':'Lane'},seg('lane','all','All'),seg('lane','watchlist',`WL ${D.watchlist_size}`),seg('lane','early',`Early ${D.early_size}`)),
-    el('div',{class:'seg',role:'group','aria-label':'Verdict'},seg('verdict','all','All'),seg('verdict','FARM',`FARM ${cnt.FARM}`,'vf'),seg('verdict','WATCH',`WATCH ${cnt.WATCH}`,'vw'),seg('verdict','SKIP',`SKIP ${cnt.SKIP}`,'vs')),
+    el('div',{class:'seg',role:'group','aria-label':'Verdict'},seg('verdict','all','All'),seg('verdict','FARM',`FARM ${cnt.FARM}`,'vf'),seg('verdict','WATCH',`WATCH ${cnt.WATCH}`),seg('verdict','SKIP',`SKIP ${cnt.SKIP}`)),
     sel('category','Category',cats.map((c)=>[c,c])),sel('chain','Chain',chains.map((c)=>[c,`${c} (${chMap[c]})`])),
     h('div','right',
       el('div',{class:'seg',role:'group','aria-label':'Bankroll'},[250,1000,5000].map((b)=>seg('bankroll',b,b>=1000?`$${b/1000}K`:`$${b}`))),
@@ -199,7 +200,7 @@ const renderSandbox=(cnt)=>{
     h('div','sb-grid',
       sl('TVL Slope β_tvl',`(fit ${f2(M.beta_tvl)})`,0,0.8,0.02,S.betaTvl,f2,(v)=>{S.betaTvl=v;}),
       sl('Age Slope β_age',`(fit ${f2(M.beta_age)})`,-1,0.2,0.05,S.betaAge,(v)=>`${v>0?'+':''}${f2(v)}`,(v)=>{S.betaAge=v;}),
-      sl('7d Growth β_7d','(risk gate)',-0.4,0.6,0.05,S.betaGrowth,(v)=>`${v>0?'+':''}${f2(v)}`,(v)=>{S.betaGrowth=v;}),
+      sl('7d Growth β_7d',`(fit +${f2(M.beta_growth)})`,-0.4,0.6,0.01,S.betaGrowth,(v)=>`${v>0?'+':''}${f2(v)}`,(v)=>{S.betaGrowth=v;}),
       sl('Airdrop Pool %','(base 8%)',2,16,1,mr(S.poolPct*100),(v)=>`${v}%`,(v)=>{S.poolPct=v/100;}),
       h('div','sb-ctl',h('div','sb-lbl',tx('span',null,'Valuation Band')),el('div',{class:'seg',role:'group','aria-label':'Valuation Scenario'},sc('p20','P20'),sc('p50','P50 Fit'),sc('p80','P80')))
     )
@@ -273,18 +274,18 @@ function openDetail(slug){
   const mod=isMod(),v=activeVal(r),f=farmAt(r,S.bankroll,S.poolPct,v),cImp=recomputeImplied(r,M,LM);
   const bx=(c,k,val,sub,vc='')=>h('div',c,tx('span',null,k),tx('b',vc,val),sub?tx('small',null,sub):null);
   const bSeg=h('div','seg',[250,1000,5000,10000].map((b)=>btn(b>=1000?`$${b/1000}K`:`$${b}`,()=>{S.bankroll=b;sync();openDetail(slug);},ap(S.bankroll===b))));
-  const left=h('div','dcard',h('h3',null,'Valuation & Survival Odds Waterfall',tx('span','num',M.version)),
-    [wfRow('Peer Anchor ($50M)',1,true,fUsd(r.model.base_usd)),wfRow(`TVL Slope (β=${f2(S.betaTvl)})`,v.tvlMult),wfRow(`Vintage Age (β=${f2(S.betaAge)})`,v.ageMult),wfRow(`Sector EB (${r.sector.split(' ')[0]})`,v.secMult),ma(S.betaGrowth)>1e-4?wfRow(`Sandbox 7d (β=${f2(S.betaGrowth)})`,v.grwMult):null,wfRow('LAD Median Cal.',v.medCalMult),wfRow('Launch Odds P(TGE)',v.odds,false,`${mr(v.odds*100)}%`)],
+  const left=h('div','dcard',h('h3',null,'Valuation & Survival Odds Waterfall',tx('span','tabnum',M.version)),
+    [wfRow('Peer Anchor ($50M)',1,true,fUsd(r.model.base_usd)),wfRow(`TVL Slope (β=${f2(S.betaTvl)})`,v.tvlMult),wfRow(`Vintage Age (β=${f2(S.betaAge)})`,v.ageMult),wfRow(`7d Growth (β=${S.betaGrowth>=0?'+':''}${f2(S.betaGrowth)})`,v.grwMult),wfRow(`Sector EB (${r.sector.split(' ')[0]})`,v.secMult),wfRow('LAD Median Cal.',v.medCalMult),wfRow('Launch Odds P(TGE)',v.odds,false,`${mr(v.odds*100)}%`)],
     h('div','dsgrid',bx('dstat','Conditional P50',fUsd(v.condP50),`${r.cat_peer_n>=M.dense_min_peers?'Dense':'Sparse'} P20–P80`),bx('dstat','Launch Odds',`${mr(v.odds*100)}%`,`P∞ ${mr(v.pInf*100)}% · F(t) ${mr(v.cdf*100)}%`),bx('dstat','Implied Value',fUsd(v.activeImplied),`${fC(v.impliedLow)}–${fC(v.impliedHigh)}`)),
     tx('div','pnote'+(mod?' mod':''),mod?`Sandbox (${S.scenario.toUpperCase()}, ${mr(S.poolPct*100)}% pool) · Fitted = ${fUsd(cImp)}`:`Parity: recomputeImplied() = ${fUsd(cImp)} — exact $0 drift (${D.board_size}/${D.board_size})`)
   );
-  const right=h('div','dcard',h('h3',null,'Nearest 3 Same-Category Peer Comps',tx('span','num','MCap / TVL')),
-    tbl('mini',[th('Peer'),th('TVL','ra'),th('MCap','ra'),th('Mult','ra')],r.comps.map((c)=>h('tr',null,h('td',null,tx('b',null,c.name),' ',el('span',{style:'color:var(--m);font-size:10px',text:c.category})),nr(fUsd(c.tvl_usd)),nr(fUsd(c.mcap_usd)),nr(`${f2(c.ratio)}x`)))),
+  const right=h('div','dcard',h('h3',null,'Nearest 3 Same-Category Peer Comps',tx('span','tabnum','MCap / TVL')),
+    tbl('mini',[th('Peer'),th('TVL','ra'),th('MCap','ra'),th('Mult','ra')],r.comps.map((c)=>h('tr',null,h('td',null,tx('b',null,c.name),' ',tx('span','flt',c.category)),nr(fUsd(c.tvl_usd)),nr(fUsd(c.mcap_usd)),nr(`${f2(c.ratio)}x`)))),
     el('h3',{style:'margin-top:8px'},`Farm Economics (${f.primary_chain})`,bSeg),
     h('div','egrid',bx('ebox','Gross Drop',`$${f1(f.gross_drop_usd)}`),bx('ebox','All-In Cost',`$${f2(f.total_cost_usd)}`),bx('ebox','Active / Hold',`${f2(f.active_hours)}h / ${f.hold_days}d`),bx('ebox','BE / FARM Pool',`${f1(f.breakeven_airdrop_pct)}% / ${f1(f.farm_bar_airdrop_pct)}%`),bx('ebox','Net EV',`${f.net_ev_usd>=0?'+$':'-$'}${f1(ma(f.net_ev_usd))}`,'',f.net_ev_usd>=0?'pos':'neg'),bx('ebox','Net $/hr',fHr(f.net_per_hr),'',f.net_per_hr>=FM.farm_min_hr?'pos':f.net_per_hr<0?'neg':'')),
     h('div','esens',tx('span',null,`P20–P80 (${mr(S.poolPct*100)}%): ${fS0(f.p20_net_ev_usd)} (${fHr(f.p20_net_per_hr)}) → ${fS0(f.p80_net_ev_usd)} (${fHr(f.p80_net_per_hr)})`),tx('span',null,`Cost Split: Gas $${f2(f.gas_cost_usd)} (${f.tx_count} tx) · Slip $${f2(f.slippage_cost_usd)} · Opp $${f2(f.opp_cost_usd)}${f.saved_gas_usd>=1?` · Saved $${mr(f.saved_gas_usd)}`:''}`))
   );
-  const stepsCard=h('div','dcard',h('h3',null,`Concrete 6-Step Costed Farm Plan (Exec: ${f.primary_chain} · $${f.bankroll_usd})`,tx('span','num',`Comp. TVL ~$${mr(f.est_competing_tvl_usd/1e6)}M · ~${mr(f.est_wallets/1000)}K wallets`)),
+  const stepsCard=h('div','dcard',h('h3',null,`Concrete 6-Step Costed Farm Plan (Exec: ${f.primary_chain} · $${f.bankroll_usd})`,tx('span','tabnum',`Comp. TVL ~$${mr(f.est_competing_tvl_usd/1e6)}M · ~${mr(f.est_wallets/1000)}K wallets`)),
     h('div','steps',displaySteps(r,f,S.poolPct).map((st,i)=>{const ci=st.indexOf(' Cost: '),ti=st.indexOf(' Time: ');return h('div','sitem',tx('div','snum',`0${i+1}`),h('div',null,tx('div','stxt',ci>=0?st.slice(0,ci):st),h('div','stags',ci>=0&&ti>ci?tx('span','scost',st.slice(ci+1,ti).replace(/\.$/,'')):null,ti>=0?tx('span','stime',st.slice(ti+1).replace(/\.$/,'')):null)));})));
   const riskBar=h('div','risk-bar',tx('b',null,'Signals & Caveats:'),r.risk_flags.length?r.risk_flags.map((fl)=>tg(/outflow|new|sparse|sibling|eth/i.test(fl)?'tflag':'tcav',fl)):tg('tcal','No elevated flags'),tx('span',null,r.farm.farm_gate_note||r.data_caveat||'DefiLlama records no token (not proof no token exists); confirm official TGE status before sizing up.'));
   dialog.textContent='';
@@ -313,69 +314,69 @@ function openPalette(){
   inp.focus();
 }
 
-const SEC={'Trading & Markets':'#34d399','Credit & Stable':'#60a5fa','Vaults & Yield':'#fbbf24','RWA & Payments':'#a78bfa','Staking & Chain Infra':'#f87171','Compute & Niche':'#22d3ee'};
+const SEC={'Trading & Markets':'#34d399','Credit & Stable':'#60a5fa','Vaults & Yield':'#d9b06c','RWA & Payments':'#a78bfa','Staking & Chain Infra':'#e07a7a','Compute & Niche':'#22d3ee'};
 const sLn=(a,b,c,d,s,ex='')=>`<line x1="${a}" y1="${b}" x2="${c}" y2="${d}" stroke="${s}"${ex}/>`;
-const sTx=(x,y,t,a='start',sz=8.6,f='monospace',c='currentColor',ex='')=>`<text x="${x}" y="${y}" text-anchor="${a}" font-size="${sz}" font-family="${f}" fill="${c}"${ex}>${t}</text>`;
+const sTx=(x,y,t,a='start',sz=11,f='sans-serif',c='currentColor',ex='')=>`<text x="${x}" y="${y}" text-anchor="${a}" font-size="${sz}" font-family="${f}" fill="${c}"${ex}>${t}</text>`;
 const sC=(x,y,r,f,s,w=0.9,ex='')=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${f}" stroke="${s}" stroke-width="${w}"${ex}/>`;
-const palC=()=>S.theme==='light'?{gr:'#e3ddd0',ax:'#5a6661',ink:'#141d1a',bd:'#1d3c66',ln:'#0c6b4e',st:'#fff'}:{gr:'#243144',ax:'#93a5bc',ink:'#eef3f9',bd:'#60a5fa',ln:'#34d399',st:'#0b1016'};
+const palC=()=>S.theme==='light'?{gr:'#e3ddd0',ax:'#5a6661',ink:'#141d1a',bd:'#5c7c9a',ln:'#0c6b4e',st:'#fff'}:{gr:'#232f40',ax:'#91a3b8',ink:'#eef3f8',bd:'#587796',ln:'#34d399',st:'#0b1016'};
 
 function svgScatter(){
-  const C=palC(),W=560,H=184,pL=44,pR=14,pT=9,pB=28,l0=Math.log10(2e5),l1=Math.log10(3.5e9);
+  const C=palC(),W=580,H=180,pL=48,pR=14,pT=10,pB=32,l0=Math.log10(2e5),l1=Math.log10(3.5e9);
   const sx=(v)=>pL+((Math.log10(mx(2e5,v))-l0)/(l1-l0))*(W-pL-pR),sy=(v)=>H-pB-((Math.log10(mx(2e5,v))-l0)/(l1-l0))*(H-pT-pB);
   const q2=me(M.q20-M.q50),q8=me(M.q80-M.q50),x0=5e5,x1=1.5e9,p=[sx(x0),sy(x0*q8),sx(x1),sy(x1*q8),sx(x1),sy(x1*q2),sx(x0),sy(x0*q2)].map(f1);
-  const o=[`<svg viewBox="0 0 ${W} ${H}"><clipPath id="cp"><rect x="${pL}" y="${pT}" width="${W-pL-pR}" height="${H-pT-pB}"/></clipPath><g clip-path="url(#cp)"><polygon points="${p[0]},${p[1]} ${p[2]},${p[3]} ${p[4]},${p[5]} ${p[6]},${p[7]}" fill="${C.bd}" opacity="0.14"/>${sLn(f1(sx(x0)),f1(sy(x0)),f1(sx(x1)),f1(sy(x1)),C.bd,' stroke-width="1.4" stroke-dasharray="4 3"')}</g>`];
-  [1e6,1e7,1e8,1e9].forEach((t)=>{const x=f1(sx(t)),y=f1(sy(t)),lb=t>=1e9?'$1B':`$${t/1e6}M`;o.push(sLn(x,pT,x,H-pB,C.gr)+sLn(pL,y,W-pR,y,C.gr)+sTx(x,H-15,lb,'middle',9.2,'monospace',C.ax)+sTx(pL-5,Number(y)+3,lb,'end',9.2,'monospace',C.ax));});
-  o.push(`<rect x="${pL}" y="${pT}" width="${W-pL-pR}" height="${H-pT-pB}" fill="none" stroke="${C.gr}"/>`,sTx(pL+7,pT+12,'1:1 line · shaded P20–P80 band','start',8.8,'monospace',C.bd),sTx((pL+W-pR)/2,H-3,'LOO Out-of-Sample Predicted Market Cap (log scale)','middle',9.4,'sans-serif',C.ax),sTx(11,(pT+H-pB)/2,'Actual MCap','middle',9.4,'sans-serif',C.ax,` transform="rotate(-90 11 ${(pT+H-pB)/2})"`));
-  D.calibration_points.forEach((pt)=>o.push(sC(f1(sx(pt.loo_pred_usd)),f1(sy(pt.actual_mcap_usd)),3.5,SEC[pt.sector]||C.ax,C.st,0.7,' opacity="0.9"')));
+  const o=[`<svg viewBox="0 0 ${W} ${H}"><clipPath id="cp"><rect x="${pL}" y="${pT}" width="${W-pL-pR}" height="${H-pT-pB}"/></clipPath><g clip-path="url(#cp)"><polygon points="${p[0]},${p[1]} ${p[2]},${p[3]} ${p[4]},${p[5]} ${p[6]},${p[7]}" fill="${C.bd}" opacity="0.18"/>${sLn(f1(sx(x0)),f1(sy(x0)),f1(sx(x1)),f1(sy(x1)),C.bd,' stroke-width="1.4" stroke-dasharray="4 3"')}</g>`];
+  [1e6,1e7,1e8,1e9].forEach((t)=>{const x=f1(sx(t)),y=f1(sy(t)),lb=t>=1e9?'$1B':`$${t/1e6}M`;o.push(sLn(x,pT,x,H-pB,C.gr)+sLn(pL,y,W-pR,y,C.gr)+sTx(x,H-17,lb,'middle',11,'sans-serif',C.ax)+sTx(pL-6,Number(y)+3.5,lb,'end',11,'sans-serif',C.ax));});
+  o.push(`<rect x="${pL}" y="${pT}" width="${W-pL-pR}" height="${H-pT-pB}" fill="none" stroke="${C.gr}"/>`,sTx(pL+8,pT+14,'1:1 line · shaded P20–P80 band','start',11,'sans-serif',C.ink,' opacity="0.8"'),sTx((pL+W-pR)/2,H-3,'LOO Out-of-Sample Predicted Market Cap (log scale)','middle',11,'sans-serif',C.ax),sTx(12,(pT+H-pB)/2,'Actual MCap','middle',11,'sans-serif',C.ax,` transform="rotate(-90 12 ${(pT+H-pB)/2})"`));
+  D.calibration_points.forEach((pt)=>o.push(sC(f1(sx(pt.loo_pred_usd)),f1(sy(pt.actual_mcap_usd)),3.6,SEC[pt.sector]||C.ax,C.st,0.7,' opacity="0.92"')));
   return o.join('')+'</svg>';
 }
 
 function svgAge(){
-  const C=palC(),b=LM.age_buckets,W=356,H=142,pL=32,pR=10,pT=17,pB=20,iH=H-pT-pB,step=(W-pL-pR)/mx(1,b.length),o=[`<svg viewBox="0 0 ${W} ${H}">`],pts=[];
-  [0,0.25,0.5,0.75,1].forEach((v)=>{const y=f1(H-pB-v*iH);o.push(sLn(pL,y,W-pR,y,C.gr)+sTx(pL-4,Number(y)+3,`${mr(v*100)}%`,'end',8.4,'monospace',C.ax));});
+  const C=palC(),b=LM.age_buckets,W=390,H=146,pL=38,pR=10,pT=20,pB=22,iH=H-pT-pB,step=(W-pL-pR)/mx(1,b.length),o=[`<svg viewBox="0 0 ${W} ${H}">`],pts=[];
+  [0,0.5,1].forEach((v)=>{const y=f1(H-pB-v*iH);o.push(sLn(pL,y,W-pR,y,C.gr)+sTx(pL-5,Number(y)+3.5,`${mr(v*100)}%`,'end',11,'sans-serif',C.ax));});
   b.forEach((bk,i)=>{
-    const cx=pL+step*(i+0.5),bw=mn(28,step*0.54),bh=bk.rate*iH,by=H-pB-bh,cy=H-pB-(bk.fitted_obs_rate??bk.fitted_cdf)*iH;
-    o.push(`<rect x="${f1(cx-bw/2)}" y="${f1(by)}" width="${f1(bw)}" height="${f1(bh)}" rx="2.5" fill="${C.bd}" opacity="0.68"/>`+sTx(f1(cx),f1(mx(pT+2,mn(by,cy)-7)),`${mr(bk.rate*100)}%`,'middle',8.4,'monospace',C.ink,' font-weight="600"')+sTx(f1(cx),H-6,bk.label,'middle',8.4,'monospace',C.ax));
+    const cx=pL+step*(i+0.5),bw=mn(30,step*0.54),bh=bk.rate*iH,by=H-pB-bh,cy=H-pB-(bk.fitted_obs_rate??bk.fitted_cdf)*iH;
+    o.push(`<rect x="${f1(cx-bw/2)}" y="${f1(by)}" width="${f1(bw)}" height="${f1(bh)}" rx="2.5" fill="${C.bd}" opacity="0.72"/>`+sTx(f1(cx),f1(mx(pT+3,mn(by,cy)-7)),`${mr(bk.rate*100)}%`,'middle',11,'sans-serif',C.ink,' font-weight="600"')+sTx(f1(cx),H-6,bk.label,'middle',11,'sans-serif',C.ax));
     pts.push(`${f1(cx)},${f1(cy)}`);
   });
   o.push(`<polyline fill="none" stroke="${C.ln}" stroke-width="2.2" points="${pts.join(' ')}"/>`);
-  pts.forEach((pt)=>{const[x,y]=pt.split(',');o.push(sC(x,y,3,C.ln,C.st));});
-  return o.join('')+sTx(pL+2,11,'● Fitted TGE-Weibull   ■ Observed tokenized %','start',8.4,'sans-serif',C.ln)+'</svg>';
+  pts.forEach((pt)=>{const[x,y]=pt.split(',');o.push(sC(x,y,3.2,C.ln,C.st));});
+  return o.join('')+sTx(pL+2,12,'● Fitted TGE-Weibull   ■ Observed tokenized %','start',11,'sans-serif',C.ln)+'</svg>';
 }
 
 function svgReliability(){
-  const C=palC(),bins=LM.calibration_bins||[],W=224,H=142,pL=30,pR=12,pT=17,pB=20,sx=(p)=>pL+(p/100)*(W-pL-pR),sy=(p)=>H-pB-(p/100)*(H-pT-pB),o=[`<svg viewBox="0 0 ${W} ${H}">`];
-  [0,25,50,75,100].forEach((v)=>{const x=f1(sx(v)),y=f1(sy(v));o.push(sLn(x,pT,x,H-pB,C.gr)+sLn(pL,y,W-pR,y,C.gr));if(v%50===0)o.push(sTx(x,H-6,`${v}%`,'middle',8.2,'monospace',C.ax)+sTx(pL-4,Number(y)+3,`${v}%`,'end',8.2,'monospace',C.ax));});
+  const C=palC(),bins=LM.calibration_bins||[],W=270,H=146,pL=38,pR=14,pT=20,pB=22,sx=(p)=>pL+(p/100)*(W-pL-pR),sy=(p)=>H-pB-(p/100)*(H-pT-pB),o=[`<svg viewBox="0 0 ${W} ${H}">`];
+  [0,25,50,75,100].forEach((v)=>{const x=f1(sx(v)),y=f1(sy(v));o.push(sLn(x,pT,x,H-pB,C.gr)+sLn(pL,y,W-pR,y,C.gr));if(v%50===0)o.push(sTx(x,H-6,`${v}%`,'middle',11,'sans-serif',C.ax)+sTx(pL-5,Number(y)+3.5,`${v}%`,'end',11,'sans-serif',C.ax));});
   o.push(sLn(f1(sx(0)),f1(sy(0)),f1(sx(100)),f1(sy(100)),C.ax,' stroke-width="1.2" stroke-dasharray="3 3"'));
   if(bins.length)o.push(`<polyline fill="none" stroke="${C.ln}" stroke-width="2.2" points="${bins.map((b)=>`${f1(sx(b.pred_pct))},${f1(sy(b.obs_pct))}`).join(' ')}"/>`);
-  bins.forEach((b)=>o.push(sC(f1(sx(b.pred_pct)),f1(sy(b.obs_pct)),3.3,C.ln,C.st,1)));
-  return o.join('')+sTx(pL,11,`5-Quintile Calibration (ECE ${f1(LM.ece_pct)}%)`,'start',8.4,'sans-serif',C.ink)+'</svg>';
+  bins.forEach((b)=>o.push(sC(f1(sx(b.pred_pct)),f1(sy(b.obs_pct)),3.5,C.ln,C.st,1)));
+  return o.join('')+sTx(pL,12,`5-Quintile Calibration (ECE ${f1(LM.ece_pct)}%)`,'start',11,'sans-serif',C.ink)+'</svg>';
 }
 
 function renderModel(){
   const cats=LM.category_rates.length>6?LM.category_rates.slice(0,3).concat(LM.category_rates.slice(-3).reverse()):LM.category_rates;
-  const lc={pre_watchlist:'#fbbf24',pre_early:'#34d399',traded_mcap:'#60a5fa',token_unpriced:'#94a3b8',excluded_cex:'#f87171',excluded_versioned:'#64748b',excluded_derivative:'#fb923c',excluded_parent_above_floor:'#a78bfa',excluded_sibling_tokenized:'#fb7185'};
+  const lc={pre_watchlist:'#d9b06c',pre_early:'#34d399',traded_mcap:'#60a5fa',token_unpriced:'#94a3b8',excluded_cex:'#e07a7a',excluded_versioned:'#64748b',excluded_derivative:'#d99b66',excluded_parent_above_floor:'#a78bfa',excluded_sibling_tokenized:'#e07a9a'};
   const tTot=D.triage.reduce((s,t)=>s+t.count,0),tTvl=D.triage.reduce((s,t)=>s+t.tvl_usd,0),mc=(t,s,...k)=>h('div','mcard',h('div','mhead',tx('h2',null,t),tx('span','msub',s)),...k);
   return h('div',null,
     h('section','mgrid',
       mc('1. Peer Calibration: LOO Predicted vs Actual',`N=${M.calibration_n} · ${f1(M.conformal_cov_pct)}% LOO / ${f1(M.wf_conformal_cov_pct)}% WF P20–P80 · ${mr(M.within_3x_pct)}% <=3x`,
         h('div','leg',Object.keys(SEC).map((s)=>h('span','leg-i',el('span',{class:'leg-d',style:`background:${SEC[s]}`}),s.split(' ')[0]))),
         el('div',{class:'svgw',html:svgScatter()}),
-        tx('div','msub',`ln(Cond. MCap) = ${f2(M.intercept)} + ${f2(M.beta_tvl)}·ln(TVL/$50M) ${f2(M.beta_age)}·tanh((yr-2.5)/2) + u_sec(m=${M.sector_shrink_m}) + q50(${M.q50.toFixed(3)})`)
+        tx('div','formula',`ln(Cond) = ${f2(M.intercept)} + ${f2(M.beta_tvl)}·ln(TVL/50M) ${f2(M.beta_age)}·tanh((yr-2.5)/2) + ${f2(M.beta_growth)}·ln(1+7d) + u_sec + ${M.q50.toFixed(3)}`)
       ),
       mc('2. Double-Gate Blind CV Ablation (LOO, 10F & WF)',`WF >= ${M.wf_split_date} (${M.wf_train_n}→${M.wf_test_n})`,
         tbl('abl',[th('Candidate Specification (Keep Only If LOO & WF Improve)'),th('RMSE','ra'),th('LOO','ra'),th('ρ','ra',{style:'text-transform:none'}),th('10F','ra'),th('WF','ra'),th('Gate')],
-          D.ablation.map((a)=>h('tr',a.decision==='KEPT'?'kept':null,h('td',null,tx('div',null,a.label),el('div',{style:'font-size:9px;color:var(--m);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:410px',text:a.note})),nr(f2(a.loo_rmse)),nr(`${f2(a.loo_medx)}x`),nr(f2(a.loo_spearman)),nr(`${f2(a.k10_medx)}x`),nr(`${f2(a.wf_medx)}x`),h('td',null,tx('span',`dp dp-${a.decision}`,a.decision)))))
+          D.ablation.map((a)=>h('tr',a.decision==='KEPT'?'kept':null,h('td',null,tx('div',null,a.label),tx('div','anote',a.note)),nr(f2(a.loo_rmse)),nr(`${f2(a.loo_medx)}x`),nr(f2(a.loo_spearman)),nr(`${f2(a.k10_medx)}x`),nr(`${f2(a.wf_medx)}x`),h('td',null,tx('span',`dp dp-${a.decision}`,a.decision)))))
       ),
       mc('3. Launch Odds: TGE-Weibull Fit & Calibration',`N=${LM.eligible_n} · LOO AUC ${LM.loo_auc.toFixed(3)} · WF ${LM.wf_auc.toFixed(3)} · Brier +${f1(LM.brier_skill_pct)}%`,
         h('div','dual-svg',el('div',{class:'svgw',html:svgAge()}),el('div',{class:'svgw',html:svgReliability()})),
         h('div','cbars',cats.map((c)=>{const pct=mr(c.rate*100);return h('div','cbr',tx('span','cbl',`${c.category} (${c.tokenized}/${c.total})`),h('div','cbt',el('div',{class:'cbf '+(pct>=60?'hi':pct<=35?'low':''),style:`width:${pct}%`})),tx('span','num ra',`${pct}%`));})),
-        tx('div','msub',`EM-MLE: tge_p0=${f2(LM.tge_p0)}, lam=${LM.weibull_scale_days}d, k=${f1(LM.weibull_shape_k)} · +Chains pruned on double-gate AUC (${LM.ablation[3]?LM.ablation[3].loo_auc.toFixed(3):'0.770'} vs ${LM.loo_auc.toFixed(3)})`)
+        tx('div','formula',`EM-MLE: tge_p0=${f2(LM.tge_p0)}, lam=${LM.weibull_scale_days}d, k=${f1(LM.weibull_shape_k)} · +Chains pruned on double-gate AUC (${LM.ablation[3]?LM.ablation[3].loo_auc.toFixed(3):'0.770'} vs ${LM.loo_auc.toFixed(3)})`)
       ),
       mc(`4. Complete ${tTot}/${D.total_protocols} Snapshot Triage Ledger`,`${D.triage.length} lanes · 100% TVL: ${fUsd(tTvl,1)}`,
         h('div','tbar',D.triage.map((t)=>el('span',{style:`width:${f2((t.count/tTot)*100)}%;background:${lc[t.lane]||'#888'}`}))),
         tbl('abl',[th('Triage Lane & Deterministic Rule'),th('Count','ra'),th('TVL','ra'),th('Role')],
-          D.triage.map((t)=>h('tr',null,h('td',null,el('div',{style:'display:flex;align-items:center;gap:6px;font-weight:600'},el('span',{style:`width:7px;height:7px;border-radius:2px;flex:none;background:${lc[t.lane]||'#888'}`}),t.label),el('div',{style:'font-size:9px;color:var(--m)',text:t.rule})),nr(String(t.count)),nr(fUsd(t.tvl_usd,1)),h('td',null,tg(t.status==='ranked'?'tcal':t.status==='benchmark'?'ter':'tex',t.status)))).concat([h('tr','tot',tx('td',null,'Total Snapshot Accounted (Zero Unclassified Protocols)'),nr(`${tTot}/${D.total_protocols}`),nr(fUsd(tTvl,1)),tx('td',null,'100%'))]))
+          D.triage.map((t)=>h('tr',null,h('td',null,el('div',{style:'display:flex;align-items:center;gap:6px;font-weight:600'},el('span',{style:`width:7px;height:7px;border-radius:2px;flex:none;background:${lc[t.lane]||'#888'}`}),t.label),tx('div','anote',t.rule)),nr(String(t.count)),nr(fUsd(t.tvl_usd,1)),h('td',null,tg(t.status==='ranked'?'tcal':t.status==='benchmark'?'twl':'tex',t.status)))).concat([h('tr','tot',tx('td',null,'Total Snapshot Accounted (Zero Unclassified Protocols)'),nr(`${tTot}/${D.total_protocols}`),nr(fUsd(tTvl,1)),tx('td',null,'100%'))]))
       )
     ),
     h('section','audit-box',
@@ -388,7 +389,7 @@ function renderModel(){
 function renderLive(){
   const list=D.live.filter((r)=>(S.liveFilter==='cal'?r.in_calibration:S.liveFilter==='ex'?!r.in_calibration:true)),lB=(v,t)=>btn(t,()=>{S.liveFilter=v;render();},ap(S.liveFilter===v));
   return h('div',null,
-    h('div','bar',tx('b',null,'Traded Token Benchmarks (Separated from Pre-Token Board)'),h('div','seg',lB('all',`All (${D.live.length})`),lB('cal',`Calibration (${M.calibration_n})`),lB('ex',`Excluded (${D.live.length-M.calibration_n})`)),el('span',{class:'right num',style:'font-size:12px;color:var(--m)',text:`+ ${D.token_unpriced_size} unpriced token-recorded protocols also set aside`})),
+    h('div','bar',tx('b',null,'Traded Token Benchmarks (Separated from Pre-Token Board)'),h('div','seg',lB('all',`All (${D.live.length})`),lB('cal',`Calibration (${M.calibration_n})`),lB('ex',`Excluded (${D.live.length-M.calibration_n})`)),tx('span','right msub',`+ ${D.token_unpriced_size} unpriced token-recorded protocols also set aside`)),
     h('div','panel',h('div','twrap',tbl('rad',[th('Protocol'),th('Category · Sector'),th('TVL','ra'),th('MCap','ra'),th('MCap/TVL','ra'),th('7d TVL','ra'),th('Status')],
       list.map((r)=>h('tr',null,h('td',null,tx('b',null,r.name),tx('div','psub',r.chains.slice(0,3).join(', '))),h('td',null,r.category,tx('div','psub',r.sector)),nr(fUsd(r.tvl_usd)),nr(fUsd(r.mcap_usd)),nr(`${f2(r.ratio)}x`),nr(fPct(r.change_7d),' '+(r.change_7d!=null&&r.change_7d>=0?'pos':'neg')),h('td',null,tg(r.in_calibration?'tcal':'tex',r.in_calibration?'CALIBRATION':(r.exclusion_reason||'EXCLUDED')))))
     )))

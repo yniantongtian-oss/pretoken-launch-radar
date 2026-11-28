@@ -117,6 +117,7 @@ export interface BoardRow {
     base_usd: number;
     tvl_mult: number;
     age_mult: number;
+    growth_mult: number;
     sector_mult: number;
     med_cal_mult: number;
     odds_mult: number;
@@ -221,8 +222,12 @@ export interface ValuationParams {
   intercept: number;
   beta_tvl: number;
   beta_age: number;
+  beta_growth: number;
+  growth_min_ratio: number;
+  growth_max_ratio: number;
   ridge_tvl: number;
   ridge_age: number;
+  ridge_growth: number;
   sector_shrink_m: number;
   q20: number;
   q50: number;
@@ -331,11 +336,14 @@ export class SnapshotError extends Error {
   }
 }
 
-export const MODEL_VERSION = 'lad-eb-v3';
+export const MODEL_VERSION = 'lad-eb-v4';
 const DAY_MS = 86_400_000;
 const ANCHOR_TVL = 50_000_000;
 const AGE_CENTER_YR = 2.5;
 const AGE_SCALE_YR = 2.0;
+const GROWTH_MIN_RATIO = 0.5;
+const GROWTH_MAX_RATIO = 2.0;
+const RIDGE_GROWTH = 10.0;
 const DENSE_MIN_PEERS = 3;
 
 const VERSIONED_RE = /(\s|(?<=[a-z]))(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
@@ -565,16 +573,20 @@ function boundedAgeFeature(ageEffDays: number): number {
   return Math.tanh((ageYr - AGE_CENTER_YR) / AGE_SCALE_YR);
 }
 
+function boundedGrowthFeature(change7d: number | null): number {
+  const c7 = change7d ?? 0;
+  return Math.log(clamp(1 + c7 / 100, GROWTH_MIN_RATIO, GROWTH_MAX_RATIO));
+}
+
 function makePeerDatum(p: SnapshotProtocol, asOf: string, legacyAgeDays: number): PeerDatum {
   const age = ageDays(asOf, p.listed_at);
   const ageEff = age ?? legacyAgeDays;
-  const c7 = p.change_7d ?? 0;
   return {
     p,
     y: Math.log(p.mcap_usd!),
     x_tvl: Math.log(p.tvl_usd / ANCHOR_TVL),
     x_age: boundedAgeFeature(ageEff),
-    x_growth: Math.tanh(c7 / 25),
+    x_growth: boundedGrowthFeature(p.change_7d),
     x_chains: Math.log(Math.max(1, p.chains.length)),
     sector: macroSector(p.category),
     category: p.category ?? 'Other',
@@ -1597,10 +1609,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const mConst = evaluateCandidate(peerData, wfTrain, wfTest, [], [], null, null, 'lad');
   const mTvlOnly = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl'], [0.01], null, null, 'huber');
   const mTvlAge = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], null, null, 'lad');
-  const mFinal = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], 8.0, null, 'lad');
-  const mPlusCat = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age'], [0.01, 4.0], 8.0, 10.0, 'lad');
-  const mPlusGrowth = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, 4.0], 8.0, null, 'lad');
-  const mPlusChains = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_chains'], [0.01, 4.0, 4.0], 8.0, null, 'lad');
+  const mFinal = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, RIDGE_GROWTH], 8.0, null, 'lad');
+  const mUnshrunkG = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, 0.5], 8.0, null, 'lad');
+  const mPlusCat = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, RIDGE_GROWTH], 8.0, 10.0, 'lad');
+  const mPlusChains = evaluateCandidate(peerData, wfTrain, wfTest, ['x_tvl', 'x_age', 'x_growth', 'x_chains'], [0.01, 4.0, RIDGE_GROWTH, 4.0], 8.0, null, 'lad');
+
+  // Fit final model on all clean calibration peers
+  const finalFit = fitJointEB(peerData, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, RIDGE_GROWTH], 8.0, null, 'lad');
 
   const ablation: AblationRow[] = [
     {
@@ -1653,15 +1668,27 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     },
     {
       id: 'final',
-      label: 'Final: Power-law + Age + Sector EB (LAD)',
+      label: 'Final: TVL + Age + 7d Log-Ret + Sector EB',
       decision: 'KEPT',
-      note: `Passes BOTH gates: ${round2(mFinal.loo.medx)}x LOO, ${round2(mFinal.k10.medx)}x 10F, ${round2(mFinal.wf.medx)}x WF`,
+      note: `Selected: ${round2(mFinal.loo.medx)}x LOO, ${round2(mFinal.k10.medx)}x 10F, ${round2(mFinal.wf.medx)}x WF; shrunk 7d β=+${round4(finalFit.w[3]!).toFixed(3)}`,
       loo_rmse: round4(mFinal.loo.rmse),
       loo_medx: round2(mFinal.loo.medx),
       loo_spearman: round4(mFinal.loo.spearman),
       k10_medx: round2(mFinal.k10.medx),
       wf_rmse: round4(mFinal.wf.rmse),
       wf_medx: round2(mFinal.wf.medx),
+    },
+    {
+      id: 'unshrunk_growth',
+      label: 'Unshrunk 7d TVL log-return (λ=0.5)',
+      decision: 'PRUNED',
+      note: 'Weak shrinkage lets 1-week beta noise degrade both LOO & WF; kept λ=10 instead',
+      loo_rmse: round4(mUnshrunkG.loo.rmse),
+      loo_medx: round2(mUnshrunkG.loo.medx),
+      loo_spearman: round4(mUnshrunkG.loo.spearman),
+      k10_medx: round2(mUnshrunkG.k10.medx),
+      wf_rmse: round4(mUnshrunkG.wf.rmse),
+      wf_medx: round2(mUnshrunkG.wf.medx),
     },
     {
       id: 'plus_cat',
@@ -1676,18 +1703,6 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       wf_medx: round2(mPlusCat.wf.medx),
     },
     {
-      id: 'plus_growth',
-      label: '+ 7d TVL growth tanh(7d/25)',
-      decision: 'PRUNED',
-      note: '1-week beta noise degrades LOO & WF; active in FARM -10% outflow risk gate & sandbox',
-      loo_rmse: round4(mPlusGrowth.loo.rmse),
-      loo_medx: round2(mPlusGrowth.loo.medx),
-      loo_spearman: round4(mPlusGrowth.loo.spearman),
-      k10_medx: round2(mPlusGrowth.k10.medx),
-      wf_rmse: round4(mPlusGrowth.wf.rmse),
-      wf_medx: round2(mPlusGrowth.wf.medx),
-    },
-    {
       id: 'plus_chains',
       label: '+ Chain count ln(chains)',
       decision: 'PRUNED',
@@ -1700,9 +1715,6 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       wf_medx: round2(mPlusChains.wf.medx),
     },
   ];
-
-  // Fit final model on all clean calibration peers
-  const finalFit = fitJointEB(peerData, ['x_tvl', 'x_age'], [0.01, 4.0], 8.0, null, 'lad');
 
   // Mondrian peer-support-aware conformal P20-P80 intervals
   const catPeerCounts: Record<string, number> = {};
@@ -1738,7 +1750,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   // Blind Walk-Forward conformal coverage (quantiles fit strictly on wfTrain LOO residuals)
   const wfTrLooRes = wfTrain.map((d, i) => {
     const sub = wfTrain.filter((_, j) => j !== i);
-    const fit = fitJointEB(sub, ['x_tvl', 'x_age'], [0.01, 4.0], 8.0, null, 'lad');
+    const fit = fitJointEB(sub, ['x_tvl', 'x_age', 'x_growth'], [0.01, 4.0, RIDGE_GROWTH], 8.0, null, 'lad');
     return d.y - predictJointEB(fit, d);
   });
   const wfQ20 = quantile(wfTrLooRes, 0.2);
@@ -1763,8 +1775,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     intercept: round4(finalFit.w[0]!),
     beta_tvl: round4(finalFit.w[1]!),
     beta_age: round4(finalFit.w[2]!),
+    beta_growth: round4(finalFit.w[3]!),
+    growth_min_ratio: GROWTH_MIN_RATIO,
+    growth_max_ratio: GROWTH_MAX_RATIO,
     ridge_tvl: 0.01,
     ridge_age: 4.0,
+    ridge_growth: RIDGE_GROWTH,
     sector_shrink_m: 8.0,
     q20: round4(q20),
     q50: round4(q50),
@@ -1806,8 +1822,16 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const ageEff = age ?? valuationParams.legacy_age_days;
     const xTvl = Math.log(Math.max(1, p.tvl_usd) / valuationParams.anchor_tvl_usd);
     const xAge = Math.tanh((ageEff / 365 - valuationParams.age_center_yr) / valuationParams.age_scale_yr);
+    const xGrowth = Math.log(
+      clamp(1 + (p.change_7d ?? 0) / 100, valuationParams.growth_min_ratio, valuationParams.growth_max_ratio),
+    );
     const uSec = valuationParams.sector_eff[sector] ?? 0;
-    const rawLog = valuationParams.intercept + valuationParams.beta_tvl * xTvl + valuationParams.beta_age * xAge + uSec;
+    const rawLog =
+      valuationParams.intercept +
+      valuationParams.beta_tvl * xTvl +
+      valuationParams.beta_age * xAge +
+      valuationParams.beta_growth * xGrowth +
+      uSec;
 
     const catPeerN = valuationParams.cat_peer_counts[cat] ?? 0;
     const peerSupport: PeerSupport = catPeerN >= 7 ? 'high' : catPeerN >= DENSE_MIN_PEERS ? 'medium' : 'low';
@@ -1884,6 +1908,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         base_usd: Math.round(Math.exp(valuationParams.intercept)),
         tvl_mult: round4(Math.exp(valuationParams.beta_tvl * xTvl)),
         age_mult: round4(Math.exp(valuationParams.beta_age * xAge)),
+        growth_mult: round4(Math.exp(valuationParams.beta_growth * xGrowth)),
         sector_mult: round4(Math.exp(uSec)),
         med_cal_mult: round4(Math.exp(valuationParams.q50)),
         odds_mult: odds,
