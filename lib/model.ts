@@ -2092,6 +2092,10 @@ export function parseSnapshot(text: string): Snapshot {
   if (typeof o.as_of !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o.as_of)) {
     throw new SnapshotError('snapshot.json has no valid as_of date');
   }
+  const asOf = new Date(o.as_of + 'T00:00:00Z');
+  if (!Number.isFinite(asOf.getTime()) || asOf.toISOString().slice(0, 10) !== o.as_of) {
+    throw new SnapshotError('snapshot.json has no valid as_of date');
+  }
   if (typeof o.source !== 'string') throw new SnapshotError('snapshot.json has no source');
   if (typeof o.floor_usd !== 'number' || !Number.isSafeInteger(o.floor_usd) || o.floor_usd <= 0) {
     throw new SnapshotError('snapshot.json has no valid floor_usd');
@@ -2100,6 +2104,7 @@ export function parseSnapshot(text: string): Snapshot {
   if (!Array.isArray(o.watchlist) || o.watchlist.some((s) => typeof s !== 'string')) {
     throw new SnapshotError('snapshot.json has no watchlist array');
   }
+  const seenSlugs = new Set<string>();
   const protocols: SnapshotProtocol[] = o.protocols.map((v, i) => {
     if (typeof v !== 'object' || v === null || Array.isArray(v)) {
       throw new SnapshotError(`protocol ${i} is not an object`);
@@ -2108,6 +2113,11 @@ export function parseSnapshot(text: string): Snapshot {
     if (typeof p.slug !== 'string' || typeof p.name !== 'string' || typeof p.tvl_usd !== 'number' || !Number.isFinite(p.tvl_usd)) {
       throw new SnapshotError(`protocol ${i} lacks slug, name, or finite tvl_usd`);
     }
+    if (!p.slug.trim() || p.slug !== p.slug.trim()) {
+      throw new SnapshotError(`protocol ${i} has a blank or untrimmed slug`);
+    }
+    if (seenSlugs.has(p.slug)) throw new SnapshotError(`protocol ${i} repeats slug ${p.slug}`);
+    seenSlugs.add(p.slug);
     return {
       slug: p.slug,
       name: p.name,
